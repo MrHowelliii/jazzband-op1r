@@ -5,6 +5,25 @@ band to everything you play: swing drums, a walking bass, Bill Evans-style rootl
 guitar. It follows the OP-1's tempo, and its screen shows the current chord, the next chord, the beat, the bar,
 the key and the current line of the chart.
 
+## Next (unreleased): five screens, a Shift tap to step through them
+
+**Tap Shift** (press and release within a quarter second, no knob turned) for the next screen: **PLAY → MIX → BAND →
+SONGS → SETTINGS → PLAY**. A tap with the switcher or the bar menu open closes it. **Held**, Shift is still the mixer
+on every screen (Shift + the four knobs = drums, bass, piano, guitar levels); the mixer overlay now shows after a
+quarter second, or at once when a knob turns, so a tap never flashes it, and a release after it showed is not a tap.
+The blue-press switcher stays, with all five screens.
+
+| Screen | White | Red |
+|---|---|---|
+| **MIX** (new) | turn: pick drums, bass, piano or guitar; push: mute / unmute it (MUTED; its level is kept) | transport |
+| **BAND** (was SETUP › BAND) | turn: pick the instrument | turn: its player |
+| **SETTINGS** (was SETUP) | PRACTICE, ARRANGEMENT, SONG, as before | values, as before |
+
+PLAY and SONGS are unchanged; green is volume / mute and a red press is transport everywhere, as before. Mutes on MIX
+last until restart, like the other session settings. Not yet tried on an OP-1: the tap depends on op1r's Shift flag
+(`op1_shift_held()`, read every audio block); if a tap is missed or Shift does something else on your firmware, the
+blue switcher reaches every screen.
+
 ## 1.5: 22 more players, bossa nova, samples only
 
 **Players.** SETUP BAND now has one row per instrument: 12 drummers, 10 bassists, 10 pianists, 10 guitarists. Each is

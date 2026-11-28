@@ -37,7 +37,7 @@ static void next_bar(void) {                            /* to just after the nex
 static void until_stop(long max) { long w = 0; while (e->state != ST_STOP && w < max) { run(1); w++; } }
 static int root(int beat) { return cur_chord(e, beat).root; }
 static void setup_open(int cat) {                       /* SETUP, the category list, open one */
-    if (e->screen != SCR_SETUP) go(SCR_SETUP);
+    if (e->screen != SCR_SETTINGS) go(SCR_SETTINGS);
     if (e->scat >= 0) { while (e->srow != 0) turn(-1); push(); }   /* BACK */
     turn(cat - e->srow); push();
 }
@@ -45,6 +45,8 @@ static void set_value(int row, int clicks) {            /* white to the row, red
     for (int k = 0; k < 20 && setup_row(e->scat, e->srow) != row; k++) turn(1);
     if (clicks) rturn(clicks);
 }
+static void shift_hold(int blocks) { host_shift = 1; run(blocks); host_shift = 0; run(1); }   /* 1 block = 1.45 ms */
+static void band_to(int i) { turn(i - e->brow); }         /* BAND: white to the instrument */
 static void pick(int d) {                               /* SONGS: d rows on, white press */
     if (e->screen != SCR_SONGS) go(SCR_SONGS);
     turn(d); push();
@@ -72,8 +74,8 @@ int main(void) {
     bpush();
     CHECK(e->sw && e->sw_row == SCR_PLAY && e->screen == SCR_PLAY, "blue press: the switcher, on PLAY");
     frame("switcher");
-    turn(2);
-    CHECK(e->sw_row == SCR_SETUP && e->screen == SCR_PLAY, "white turn chooses SETUP (not opened yet)");
+    turn(-1);
+    CHECK(e->sw_row == SCR_SETTINGS && e->screen == SCR_PLAY, "white turn back once: SETTINGS, the last screen (not opened yet)");
     bpush();
     CHECK(!e->sw && e->screen == SCR_PLAY, "blue again: cancelled, still PLAY");
     run(20000);
@@ -85,7 +87,7 @@ int main(void) {
 
     /* ---- SETUP: categories, red turns values, white acts; session-only; no timeout */
     setup_open(SC_PRACTICE);
-    CHECK(e->screen == SCR_SETUP && e->scat == SC_PRACTICE && e->srow == 0, "SETUP PRACTICE opens on BACK");
+    CHECK(e->screen == SCR_SETTINGS && e->scat == SC_PRACTICE && e->srow == 0, "SETUP PRACTICE opens on BACK");
     set_value(R_LOOP, 2);
     CHECK(e->loop == 2 && loop_lo(e) == 4 && loop_hi(e) == 7, "LOOP: red 2 clicks = B section, bars 5-8");
     set_value(R_KSTEP, 1);
@@ -94,7 +96,7 @@ int main(void) {
     push();                                              /* white press on a value row does nothing */
     CHECK(e->kstep == KS_UP && e->scat == SC_PRACTICE, "white press on a value row: no change, no exit");
     run(20000);
-    CHECK(e->screen == SCR_SETUP && e->scat == SC_PRACTICE, "SETUP stays open (no 12 s timeout)");
+    CHECK(e->screen == SCR_SETTINGS && e->scat == SC_PRACTICE, "SETUP stays open (no 12 s timeout)");
     while (e->srow != 0) turn(-1);
     push();
     CHECK(e->scat < 0 && e->srow == SC_PRACTICE, "BACK: the category list, on PRACTICE");
@@ -223,19 +225,19 @@ int main(void) {
     for (int s = 0; s < SCR_N; s++) { go(s); green(); int m = e->s_muted; green(); CHECK(m && !e->s_muted && e->screen == s, "green mutes and unmutes on screen %d", s); }
 
     /* ---- BAND (1.5): one row per instrument, players only (samples; a synth only stands in for a missing pack) */
-    setup_open(SC_BAND);
-    CHECK(setup_rows(SC_BAND) == 5 && setup_row(SC_BAND, 1) == R_DPLAY && setup_row(SC_BAND, 4) == R_GPLAY, "SETUP BAND: BACK + 4 player rows, no sound rows");
-    { set_value(R_PPLAY, 1);
+    go(SCR_BAND);
+    CHECK(e->screen == SCR_BAND && e->brow == 0, "BAND: its own screen, on DRUMS");
+    { band_to(I_PIANO); rturn(1);
       CHECK(e->sty[I_PIANO] == 1, "PIANO +1: RED GARLAND");
-      set_value(R_PPLAY, 9);
+      rturn(9);
       CHECK(e->sty[I_PIANO] == 0, "PIANO: 10 players, then around to BILL EVANS");
-      set_value(R_DPLAY, -2);
+      band_to(I_DRUMS); rturn(-2);
       CHECK(e->sty[I_DRUMS] == DR_ROACH, "DRUMS -2 from JIMMY COBB: MAX ROACH (12 drummers)");
-      frame("SETUP band roach");
-      set_value(R_GPLAY, -1);
+      frame("BAND roach");
+      band_to(I_GUITAR); rturn(-1);
       CHECK(e->sty[I_GUITAR] == GT_GILBERTO, "GUITAR -1: JOAO GILBERTO");
-      frame("SETUP band");
-      set_value(R_DPLAY, 2); set_value(R_GPLAY, 1); }
+      frame("BAND");
+      band_to(I_DRUMS); rturn(2); band_to(I_GUITAR); rturn(1); }
     setup_open(SC_ARRANGE);
     { int b0 = e->ballad, s0 = e->bossa;
       set_value(R_FEEL, 0); while (e->ballad || e->bossa) rturn(1);
@@ -249,6 +251,46 @@ int main(void) {
     set_value(R_RKEY, 0); frame("SETUP song"); push();
     CHECK(e->key_off == 0, "SONG RESET KEY: the written key");
     go(SCR_PLAY);
+
+    /* ---- 1.6: a Shift tap steps through the screens; held, Shift is the mixer */
+    { static const int ORDER[SCR_N + 1] = {SCR_PLAY, SCR_MIX, SCR_BAND, SCR_SONGS, SCR_SETTINGS, SCR_PLAY};
+      int ok = e->screen == SCR_PLAY;
+      for (int k = 1; k <= SCR_N; k++) { shift_hold(70); ok &= e->screen == ORDER[k]; }
+      CHECK(ok, "Shift taps: PLAY, MIX, BAND, SONGS, SETTINGS, PLAY");
+      host_shift = 1; run(150); int early = e->s_mixshow; run(50); int later = e->s_mixshow;
+      frame("Shift held: the mixer overlay");
+      host_shift = 0; run(1);
+      CHECK(!early && later && e->screen == SCR_PLAY, "held: no overlay for a quarter second (a tap does not flash it), then the mixer, and no tap on release");
+      shift_hold(180);
+      CHECK(e->screen == SCR_PLAY && !e->s_mixshow, "held 0.26 s: not a tap, the screen stays");
+      host_shift = 1; run(10); host_sw[2][0] = (int16_t)(host_sw[2][0] + 300); run(10);
+      CHECK(e->s_mixshow, "Shift + turn: the mixer shows at once");
+      host_shift = 0; run(1);
+      CHECK(e->screen == SCR_PLAY, "Shift + turn, released quickly: a level change, not a tap");
+      host_sw[2][0] = (int16_t)(host_sw[2][0] - 300); run(1);
+      bpush(); shift_hold(70);
+      CHECK(!e->sw && e->screen == SCR_MIX, "a tap with the switcher open: closes it, the next screen");
+      go(SCR_PLAY); push();
+      CHECK(e->bm, "bar menu open");
+      shift_hold(70);
+      CHECK(!e->bm && e->screen == SCR_MIX, "a tap with the bar menu open: closes it, MIX");
+      go(SCR_PLAY);
+      play(); next_bar(); int b0 = e->bar;
+      for (int k = 0; k < SCR_N; k++) shift_hold(70);
+      CHECK(e->state == ST_PLAY && e->screen == SCR_PLAY && e->bar >= b0, "a full round of taps while playing: the band plays on");
+      /* MIX: white picks a part, its press mutes it (the level stays for unmuting) */
+      shift_hold(70);
+      CHECK(e->screen == SCR_MIX && e->mrow == 0, "MIX, on DRUMS");
+      turn(1); push();
+      CHECK(e->imute == 2 && e->lvl[I_BASS] == 0 && e->lvl[I_DRUMS] > 0, "white to BASS, press: the bass is muted, the drums play");
+      frame("MIX bass muted");
+      push();
+      CHECK(e->imute == 0 && e->lvl[I_BASS] > 0, "press again: the bass is back at its level");
+      shift_hold(70);
+      CHECK(e->screen == SCR_BAND, "tap: BAND");
+      frame("BAND (tapped to)");
+      red(); until_stop(3000); if (e->state != ST_STOP) { red(); until_stop(3000); }
+      go(SCR_PLAY); }
 
     /* drawn symbols: diminished and half-diminished */
     CHECK(QUALS[Q_DIM7][0] == '@' && QUALS[Q_HALFDIM][0] == '&', "dim7 and half-dim use the drawn symbols");

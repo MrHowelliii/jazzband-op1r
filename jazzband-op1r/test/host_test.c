@@ -201,7 +201,7 @@ int main(int argc, char **argv) {
     }
 
     /* ballad feel: SETUP ARRANGEMENT FEEL (red turns the value) */
-    go_screen(SCR_SETUP); white_turn(1); run(1, 1); white_push(); run(1, 1);   /* ARRANGEMENT */
+    go_screen(SCR_SETTINGS); white_turn(1); run(1, 1); white_push(); run(1, 1);   /* ARRANGEMENT */
     CHECK(e->scat == SC_ARRANGE && e->srow == 0, "SETUP: ARRANGEMENT opens on BACK");
     white_turn(1); run(1, 1);
     { int t3 = (knobs[3] * 127) >> 15; knobs[3] = (int16_t)(((t3 + 1) * 32768 + 16384) / 127); run(1, 1); }
@@ -228,8 +228,8 @@ int main(int argc, char **argv) {
     op1_fx_page[2][1] = 0;
     energy = 0; pk = run(400, 0);
     CHECK(pk > 1000 && !e->s_muted, "unmute restores audible band");
-    host_shift = 1; host_layer = 0; frame("mix controls");
-    host_shift = 0;
+    host_shift = 1; host_layer = 0; run(200, 0); frame("mix controls");   /* held past a tap: the mixer overlay */
+    host_shift = 0; run(1, 0);
     /* the 1.3 Shift layer 2 (player + sound in one word) is read once at start: a saved lineup keeps playing */
     e->band_init = 0;
     host_sw[2][4] = 7 * 32768 / (2 * PLAYER_STEPS[0]); host_sw[2][5] = 9 * 32768 / (2 * PLAYER_STEPS[1]); host_sw[2][6] = 17 * 32768 / (2 * PLAYER_STEPS[2]); host_sw[2][7] = 23 * 32768 / (2 * PLAYER_STEPS[3]);
