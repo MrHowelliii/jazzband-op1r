@@ -23,7 +23,9 @@ static void push(void) { params[7] ^= 0x80; run(2); }
 static void red(void) { params[7] = (int16_t)(params[7] ^ (int16_t)0x8000); run(1); }
 static void bpush(void) { op1_fx_page[2][0] ^= 1; run(2); }
 static jb_t *ee;
-static void go(int scr) { bpush(); turn(scr - ee->sw_row); push(); }
+static void go(int scr) {                               /* Shift taps until the screen is there */
+    for (int k = 0; k < SCR_N && ee->screen != scr; k++) { host_shift = 1; run(20); host_shift = 0; run(1); }
+}
 
 static const char BOOK[] =
     "ALL THE THINGS YOU ARE;8;0;0;F-7 | Bb-7 | Eb7 | Ab^7 |;160\n"

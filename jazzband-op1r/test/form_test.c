@@ -1,4 +1,4 @@
-/* 1.4: the three screens (PLAY, SONGS, SETUP) and the switcher, explicit bar actions, queued key changes, red tempo
+/* 1.6: the five screens and the Shift tap, blue through the song and its chart views, white key, explicit bar actions, queued key changes, red tempo
  * and transport, SETUP categories with red values, per-song session settings, and the musical form underneath them:
  * section / bar loops with a key cycle, chorus counts, turnarounds, intros, endings (final chord, tag), ° / ø. */
 #include <stdio.h>
@@ -7,7 +7,7 @@
 int host_lines_n;
 #include "../plugins/jazzband/jazzband.c"
 
-static int16_t params[8] = {14894, 24000, 0, 0};       /* blue at position 5 */
+static int16_t params[8] = {14894, 24000, 0, 0};       /* blue part way round */
 static FILE *frames;
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL: " __VA_ARGS__); printf("\n"); } else { printf("ok:   " __VA_ARGS__); printf("\n"); } } while (0)
@@ -25,9 +25,15 @@ static void push(void) { params[7] ^= 0x80; run(2); }
 static void red(void) { params[7] = (int16_t)(params[7] ^ (int16_t)0x8000); run(1); }
 static void bpush(void) { op1_fx_page[2][0] ^= 1; run(2); }
 static void green(void) { op1_fx_page[2][1] ^= 1; run(2); }
-static void blue_at(int i) { params[0] = (int16_t)(i * 32767 / 11); run(1); }
+static int bpos = -1;                                   /* blue's position (BLUE_NAV_N over its travel) */
+static void nav(int d) {                                /* blue turned d positions (at the ends it stops) */
+    if (bpos < 0) bpos = op1_fx_list(op1_fx_param_q15(params, 0), BLUE_NAV_N);
+    bpos += d; if (bpos < 0) bpos = 0; if (bpos > BLUE_NAV_N - 1) bpos = BLUE_NAV_N - 1;
+    params[0] = (int16_t)((bpos * 32767 + (BLUE_NAV_N - 1) / 2) / (BLUE_NAV_N - 1)); run(1);
+}
 static jb_t *e;
-static void go(int scr) { bpush(); turn(scr - e->sw_row); push(); }
+static void shift_hold(int blocks);
+static void go(int scr) { for (int k = 0; k < SCR_N && e->screen != scr; k++) shift_hold(70); }   /* Shift taps */
 static void play(void) { red(); long w = 0; while ((e->state != ST_PLAY || e->s_state != ST_PLAY) && w < 6000) { run(1); w++; } }
 static void next_bar(void) {                            /* to just after the next bar line, its downbeat generated */
     long w = 0; int t = e->tick;
@@ -70,20 +76,30 @@ int main(void) {
     CHECK(e->screen == SCR_PLAY && e->bpm == 120 && e->orig_bpm == 100, "PLAY first; practice tempo 120, original 100");
     frame("PLAY stopped");
 
-    /* ---- the switcher: blue opens it, white chooses, white opens; blue again cancels; nothing musical changes */
+    /* ---- blue on PLAY: turn = through the song (the bar cursor), press = the chart view; nothing musical changes */
+    nav(3);
+    CHECK(e->bcur == 3 && e->screen == SCR_PLAY && e->key_off == 0 && e->bm == 0, "blue 3 on: the cursor on bar 4, the key as it was");
+    nav(-5);
+    CHECK(e->bcur == 10, "blue 5 back: round past bar 1 to bar 11");
+    nav(2);
+    CHECK(e->bcur == 0, "and on to bar 1");
+    CHECK(e->cview == CV_NAMES, "the chart reads in chord names first");
     bpush();
-    CHECK(e->sw && e->sw_row == SCR_PLAY && e->screen == SCR_PLAY, "blue press: the switcher, on PLAY");
-    frame("switcher");
-    turn(-1);
-    CHECK(e->sw_row == SCR_SETTINGS && e->screen == SCR_PLAY, "white turn back once: SETTINGS, the last screen (not opened yet)");
+    CHECK(e->cview == CV_NUMBERS && e->screen == SCR_PLAY && e->bcur == 0, "blue press: chord numbers (still PLAY, the cursor stays)");
+    frame("PLAY chord numbers");
+    CHECK(!strcmp(DEG[pcof(chord_at(e, 2, 0).root - 0)], "2") && !strcmp(DEG[pcof(chord_at(e, 3, 0).root - 0)], "5")
+          && !strcmp(DEG[pcof(chord_at(e, 4, 0).root - 0)], "3"), "numbers in C: D-7 = 2, G7 = 5, E-7 = 3");
     bpush();
-    CHECK(!e->sw && e->screen == SCR_PLAY, "blue again: cancelled, still PLAY");
+    CHECK(e->cview == CV_NAMES, "blue press again: names (no melody in this songbook, so no MELODY view)");
     run(20000);
-    CHECK(e->screen == SCR_PLAY && !e->sw, "no timeouts: 30 s later nothing has moved");
-    bpush(); rturn(5); green();
-    CHECK(e->sw && e->bpm == 120 && e->s_muted, "in the switcher: red turn does nothing, green mutes");
-    green(); bpush();
-    CHECK(!e->s_muted && !e->sw, "green unmutes; blue closes");
+    CHECK(e->screen == SCR_PLAY && e->bcur == 0 && e->cview == CV_NAMES, "no timeouts: 30 s later nothing has moved");
+    push();
+    CHECK(e->bm && e->bcur == 0, "white press: the bar menu on blue's bar");
+    turn(1); push();                                    /* stopped: START HERE / CANCEL */
+    CHECK(!e->bm && e->bcur < 0 && e->state == ST_STOP, "CANCEL: menu and cursor gone");
+    { int k0 = e->key_off; turn(2); CHECK(e->key_off == k0 + 2 && !e->key_pend, "white on PLAY, stopped: the key +2 at once");
+      turn(-2); CHECK(e->key_off == k0, "and back"); }
+    CHECK(e->bcur < 0, "white turns do not move the cursor");
 
     /* ---- SETUP: categories, red turns values, white acts; session-only; no timeout */
     setup_open(SC_PRACTICE);
@@ -110,14 +126,14 @@ int main(void) {
     for (int i = 0; i < 4 * 11; i++) next_bar();
     CHECK(e->bar == 4 && e->shift == 0 && e->pass == 12, "after 12 passes: back in the written key");
 
-    /* ---- blue while playing: queued for the next bar, KEY CYCLE OFF, cancel by turning back */
+    /* ---- white key while playing: queued for the next bar, KEY CYCLE OFF, cancel by turning back */
     next_bar();
-    blue_at(7);
-    CHECK(e->key_pend && e->key_tgt == 2 && e->transpose == 0 && e->kstep == KS_OFF && e->kmsg > 0, "blue +2 while playing: queued; KEY CYCLE OFF");
+    turn(2);
+    CHECK(e->key_pend && e->key_tgt == 2 && e->transpose == 0 && e->kstep == KS_OFF && e->kmsg > 0, "white +2 while playing: queued; KEY CYCLE OFF");
     frame("PLAY key queued, key cycle off");
-    blue_at(5);
+    turn(-2);
     CHECK(!e->key_pend, "turned back to the key that plays: the change is cancelled");
-    blue_at(8);
+    turn(3);
     CHECK(e->key_pend && e->key_tgt == 3, "a further turn updates the target (+3)");
     { int b0 = e->bar; next_bar();
       CHECK(e->bar != b0 && !e->key_pend && wrapk(e->key_off + e->shift) == 3, "at the bar line: +3 plays"); }
@@ -132,9 +148,9 @@ int main(void) {
     CHECK(e->bpm == 320, "300 up: held at 320");
     while (e->bpm > 124) rturn(-1);
 
-    /* ---- white: bar cursor selects only; actions explicit; jump at a bar line; cancel */
-    { int b0 = e->bar; turn(2);
-      CHECK(e->bcur == (b0 + 2) % e->nbars && e->jump < 0 && e->bar == b0, "white turn: the cursor moves, nothing else");
+    /* ---- blue: the bar cursor selects only; actions explicit (white press); jump at a bar line; cancel */
+    { int b0 = e->bar; nav(2);
+      CHECK(e->bcur == (b0 + 2) % e->nbars && e->jump < 0 && e->bar == b0, "blue turn: the cursor moves, nothing else");
       run(5000);
       CHECK(e->jump < 0, "no automatic jump (5000 blocks later)"); }
     push();
@@ -142,15 +158,15 @@ int main(void) {
     frame("PLAY bar menu (playing)");
     turn(1); push();
     CHECK(!e->bm && e->bcur < 0 && e->jump < 0, "CANCEL: menu, cursor and jump gone");
-    { turn(3); int target = e->bcur; push(); push();     /* JUMP NEXT BAR (row 0) */
+    { nav(3); int target = e->bcur; push(); push();      /* JUMP NEXT BAR (row 0) */
       CHECK(e->jump == target && !e->bm, "JUMP NEXT BAR: queued (bar %d)", target + 1);
       frame("PLAY jump queued");
       next_bar();
       CHECK(e->bar == target && e->jump < 0 && e->bcur < 0, "the band jumps at the bar line"); }
 
     /* ---- precedence at one bar line: a song beats a jump; a queued key never reaches the new song */
-    { turn(1); push(); push();                           /* a jump queued */
-      int jumped = e->jump; blue_at(9);                  /* and a key */
+    { nav(1); push(); push();                            /* a jump queued */
+      int jumped = e->jump; turn(1);                     /* and a key (+4) */
       CHECK(jumped >= 0 && e->key_pend, "jump and key both queued");
       pick(1);                                           /* SONGS: BLUES queued (the jump goes) */
       CHECK(e->pend == 1 && e->jump < 0 && e->key_pend, "a queued song drops the queued jump");
@@ -210,7 +226,7 @@ int main(void) {
     CHECK(e->state == ST_STOP, "red while finishing: stop now");
 
     /* ---- stopped: START HERE; the destination is kept for red */
-    turn(4); push();
+    nav(4); push();
     CHECK(e->bm && bar_actions(e, 1) == BA_START, "stopped: START HERE / CANCEL");
     frame("PLAY bar menu (stopped)");
     { int target = e->bcur; push();
@@ -219,8 +235,8 @@ int main(void) {
     red(); red();
 
     /* ---- stopped key: at once; mute on every screen */
-    { int a0 = wrapk(e->key_off + e->shift), b0 = e->bidx_prev, d = b0 > 0 ? -1 : 1;
-      blue_at(b0 + d);
+    { int a0 = wrapk(e->key_off + e->shift), d = 1;
+      turn(d);
       CHECK(!e->key_pend && wrapk(e->key_off + e->shift) == wrapk(a0 + d), "stopped: the key changes at once (%+d)", d); }
     for (int s = 0; s < SCR_N; s++) { go(s); green(); int m = e->s_muted; green(); CHECK(m && !e->s_muted && e->screen == s, "green mutes and unmutes on screen %d", s); }
 
@@ -268,9 +284,11 @@ int main(void) {
       host_shift = 0; run(1);
       CHECK(e->screen == SCR_PLAY, "Shift + turn, released quickly: a level change, not a tap");
       host_sw[2][0] = (int16_t)(host_sw[2][0] - 300); run(1);
-      bpush(); shift_hold(70);
-      CHECK(!e->sw && e->screen == SCR_MIX, "a tap with the switcher open: closes it, the next screen");
-      go(SCR_PLAY); push();
+      { int v0 = e->cview; bpush(); CHECK(e->cview != v0, "blue press changes the view"); shift_hold(70);
+        CHECK(e->screen == SCR_MIX && !e->bm, "a tap after a view change: MIX"); bpush();
+        CHECK(e->cview != v0, "blue press off PLAY: the view stays"); go(SCR_PLAY); bpush();
+        CHECK(e->cview == v0, "back on PLAY: names again"); }
+      push();
       CHECK(e->bm, "bar menu open");
       shift_hold(70);
       CHECK(!e->bm && e->screen == SCR_MIX, "a tap with the bar menu open: closes it, MIX");

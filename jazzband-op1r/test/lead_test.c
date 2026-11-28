@@ -129,13 +129,29 @@ int main(void) {
 
     /* the key: transposed up 2, the A4 sounds B4 */
     jl_sound(0, 26000, 0);
-    knobs[0] = 14894 + 2 * 2731;                         /* blue, two positions up: stopped, the key moves at once */
+    knobs[2] = (int16_t)((2 * 32768 + 16384) / 127);      /* white, two clicks up on PLAY: stopped, the key moves at once */
     long t0 = play_from_top(); render(44100 * 5);
     long b0 = bar_start(0, t0);
     double f = b0 > 0 ? pitch(b0 + 11025, 8192) : 0;
     CHECK(fabs(1200 * log2(f / 493.88)) < 10, "the lead follows the key (%.1f Hz, want B4)", f);
-    CHECK(e->transpose == 2, "blue knob: up 2 (transpose %d)", e->transpose);
-    knobs[0] = 14894; stop_and_settle();
+    CHECK(e->transpose == 2, "white knob: up 2 (transpose %d)", e->transpose);
+    knobs[2] = (int16_t)(16384 / 127); stop_and_settle();
+    /* PLAY's chart views: with a melody loaded, a blue press steps NAMES -> NUMBERS -> MELODY -> NAMES */
+    {   int v[3];
+        for (int k = 0; k < 3; k++) {
+            op1_fx_page[2][0] ^= 1; render(128); v[k] = e->cview;
+            if (v[k] != CV_NAMES) {                          /* the frames for out/lead-views.png */
+                host_lines_n = 0; SCREEN_jazzband.update(0, 16);
+                FILE *fr = fopen(k ? "out/lead_frames.txt" : "out/lead_frames.txt", k ? "a" : "w");
+                if (fr) { fprintf(fr, "F %s\n", v[k] == CV_MELODY ? "PLAY melody" : "PLAY numbers");
+                    for (int i = 0; i < host_lines_n && i < 4096; i++) { host_line_t *l = &host_line_log[i];
+                        fprintf(fr, "%d %d %d %d %d %08x\n", l->x0, l->y0, l->x1, l->y1, l->w, l->rgba); }
+                    fclose(fr); }
+            }
+        }
+        CHECK(v[0] == CV_NUMBERS && v[1] == CV_MELODY && v[2] == CV_NAMES, "blue press with a melody: numbers, melody, names");
+        CHECK(host_missing_glyphs == 0, "the melody view uses only font glyphs (%d missing)", host_missing_glyphs);
+    }
 
     /* the chorus mask: no melody in chorus 1 */
     JL.mask = ~1u;

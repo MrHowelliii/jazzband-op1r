@@ -3,18 +3,14 @@
  * Put it on the master FX (mixer). It adds a band to whatever you play: drums, bass, piano and guitar, at the song's
  * tempo (a songbook line without one: the OP-1 tempo). The screen shows the current chord big, the next chord, the beat, the bar, the key and the chart line.
  *
- *   blue  : key (a semitone a click); PRESS = key / tempo mode (tempo: 1 BPM a click)
- *   green : band volume; PRESS = band mute; with the song list open: the SETTINGS page of the song in use
- *           (loop, key each pass, choruses, turnaround, ending, tempo); on the settings page: close it
- *   white : play screen: turn = move through the bars (stopped: red starts there; playing: the band jumps there
- *           1.5 s after the last click, at a bar line); PRESS = the song list
- *           song list: turn = scroll (stopped, the song follows; playing, the band keeps going), PRESS = choose the highlighted song (playing: at the next bar line); with the list closed: open it (in a
- *           set list: on the next song of the set). Set lists from the companion: a list of sets first, then its songs
- *           songs: from jbsongs (sent over USB by the companion), else the slot 5 songbook, else 2 built-in songs
- *   red   : feel (left swing, right ballad); PRESS = play; playing: finish (ending), again: stop
- *   Shift + turn, layer 1 : levels: drums, bass, piano, guitar
- *   (1.4 / 1.5: the controls above are the 1.3 map; see README.md. Players are chosen in SETUP BAND: 12 drummers,
- *    10 bassists, 10 pianists, 10 guitarists (STY_NAME), samples only; FEEL is swing, ballad or bossa nova.)
+ * Controls (1.6; README.md has the full map):
+ *   Shift : TAP = the next screen: PLAY, MIX, BAND, SONGS, SETTINGS; HOLD + turn = levels: drums, bass, piano, guitar
+ *   blue  : PLAY: turn = move through the song (the bar cursor); PRESS = the chart view: chord names, chord numbers,
+ *           the melody (when the song has one)
+ *   green : band volume; PRESS = band mute, on every screen
+ *   white : PLAY: turn = the key (a semitone a click; playing: at the next bar), PRESS = the bar menu on blue's bar
+ *           (start here / jump / cancel). Other screens: turn = the row, PRESS = choose / act
+ *   red   : PLAY: turn = tempo; PRESS everywhere = play / finish / stop. SETTINGS, BAND: turn = the value
  *
  * Sounds from the OP-1's own sampler: synth slots 6 / 7 / 8 hold piano / bass / guitar multisamples made by the
  * Jazz Band Mac app (several notes per slot, a small header with each note's pitch). An empty slot, or a sample
@@ -125,13 +121,13 @@ typedef struct {
     bar_t vb, vbn;                             /* this bar and the next as played (shift, turnarounds, tag, final) */
     int sview, srow, sedit, sprev_white;       /* settings page: open (blocks left), row, editing */
     int green_prev, mute_inv;                  /* (1.2, unused since 1.4) */
-    /* 1.4 navigation: three screens and a switcher; explicit actions only */
-    int screen, sw, sw_row;                    /* SCR_*; the switcher open (blue press), its highlighted row */
+    /* navigation (1.4, 1.6): the screens, a Shift tap steps through them; explicit actions only */
+    int screen, cview;                         /* SCR_*; PLAY: how the chart reads (CV_*), blue press steps it */
     int bm, bm_row;                            /* PLAY: the bar action menu open, its row */
     int scat;                                  /* SETUP: -1 the category list, else the category open (srow: its row) */
     int red_prev, rprev;                       /* red push flag (bit 15 of word 7), red step (tempo / setup value) */
-    int bidx_prev, kbase, key_pend, key_tgt;   /* blue: knob position (12), the position that means the actual key; a
-                                                * key change queued for the next bar (key_tgt: actual offset -5..+6) */
+    int bidx_prev, key_pend, key_tgt;          /* blue: knob position (BLUE_NAV_N); a key change queued for the next
+                                                * bar (key_tgt: actual offset -5..+6) */
     int kmsg;                                  /* blocks left showing KEY CYCLE OFF */
     int loaded, band_init;                     /* a song loaded (its settings may be saved); players read from Shift words */
     int bossa, ppat;                           /* 1.5: the BOSSA feel (ballad and bossa never both); piano: last pattern (vamps) */
@@ -149,6 +145,10 @@ enum { TA_OFF, TA_IIV, TA_IIIVIIIV, TA_N };
 typedef struct { uint8_t used, loop, lfrom, lto, kstep, choruses, intro, turn, endtype, ballad, bossa; int8_t key; } songset_t;
 static songset_t SS[130];
 enum { SCR_PLAY, SCR_MIX, SCR_BAND, SCR_SONGS, SCR_SETTINGS, SCR_N };   /* the order a Shift tap steps through */
+/* PLAY: how the chart reads; a blue press steps through them (MELODY only when the song has a melody) */
+enum { CV_NAMES, CV_NUMBERS, CV_MELODY, CV_N };
+#define BLUE_NAV_N  64                          /* blue is a plain knob: 64 positions over its travel, one bar each on
+                                                 * PLAY, read relative to where it was (a saved position moves nothing) */
 #define SH_TAP_BLOCKS  172                      /* a Shift tap: released within 0.25 s, no knob turned; held longer (or
                                                  * turning), the mixer overlay shows and the release is not a tap */
 static int16_t TADJ[130];                     /* index: song (128 book songs at most, or the 2 built-in) */      /* tempo turned on the OP-1, per song (0: none); until the OP-1 restarts */
@@ -747,7 +747,6 @@ static void load_song(jb_t *e, int idx) {
     e->shift = 0; e->pass = 0; e->chorus = 1; e->ending = 0; e->tag_i = 0; e->kind = BK_CHART;
     e->bcur = -1; e->sbar = -1; e->jump = -1; e->bidle = 0; e->key_pend = 0; e->bm = 0;
     e->transpose = e->s_transpose = e->key_off;
-    if (e->bidx_prev >= 0) e->kbase = e->bidx_prev - e->key_off;   /* blue's position now means this song's key */
     e->loaded = 1;
     if (e->bar >= e->nbars || e->bar < 0) e->bar = 0;
     form_reset(e);
@@ -894,7 +893,6 @@ static void apply_key(jb_t *e) {
     if (!e->key_pend) return;
     e->key_off = e->key_tgt - e->shift; e->key_pend = 0;
     e->transpose = e->s_transpose = e->key_off;
-    if (e->bidx_prev >= 0) e->kbase = e->bidx_prev - e->key_tgt;
 }
 
 /* ------------------------------------------------------------ generators */
@@ -2172,9 +2170,9 @@ static void jb_init(int pos) {
     e->kstep = KS_OFF; e->choruses = 0; e->turn = TA_OFF; e->endtype = 0; e->intro = IN_COUNT; e->intro_i = 0;
     e->bcur = -1; e->sbar = -1; e->jump = -1; e->bidle = 0;
     e->sview = 0; e->srow = 0; e->sedit = 0; e->green_prev = -1; e->mute_inv = 0;
-    e->screen = SCR_PLAY; e->sw = 0; e->sw_row = 0; e->bm = 0; e->bm_row = 0; e->scat = -1;
+    e->screen = SCR_PLAY; e->cview = CV_NAMES; e->bm = 0; e->bm_row = 0; e->scat = -1;
     e->sh_blocks = -1; e->sh_moved = 0; e->s_mixshow = 0; e->mrow = 0; e->brow = 0; e->imute = 0;
-    e->red_prev = -1; e->rprev = -1; e->bidx_prev = -1; e->kbase = 0; e->key_pend = 0; e->key_tgt = 0; e->kmsg = 0;
+    e->red_prev = -1; e->rprev = -1; e->bidx_prev = -1; e->key_pend = 0; e->key_tgt = 0; e->kmsg = 0;
     e->loaded = 0; e->band_init = 0; e->ballad = 0; e->bossa = 0; e->ppat = 0;
     load_song(e, 0);
 }
@@ -2265,7 +2263,7 @@ static int setup_rows(int c) { return c >= 0 && c < SC_N ? SC_NROWS[c] : 1; }
 static int setup_row(int c, int row) { return c >= 0 && c < SC_N && row >= 0 && row < SC_NROWS[c] ? SC_ROWS[c][row] : R_BACK; }
 static int wrapn(int v, int n) { return ((v % n) + n) % n; }
 static void browser_open(jb_t *e, int playing);
-static void open_screen(jb_t *e, int to, int playing) {  /* from the switcher or a Shift tap */
+static void open_screen(jb_t *e, int to, int playing) {  /* from a Shift tap */
     e->screen = to; e->bm = 0;
     if (to == SCR_SONGS) browser_open(e, playing);       /* playing in a set: on its next song */
     if (to == SCR_SETTINGS) { e->scat = -1; e->srow = 0; }
@@ -2290,7 +2288,7 @@ static int setup_turn(jb_t *e, int r, int d) {           /* red turn on a row; r
 }
 static int setup_act(jb_t *e, int r) {                  /* white press on an action row */
     if (r == R_RKEY) {                                   /* back to the written key: at once stopped, next bar playing */
-        if (e->state < ST_COUNT) { e->key_off = 0; e->shift = 0; e->key_pend = 0; e->transpose = 0; if (e->bidx_prev >= 0) e->kbase = e->bidx_prev; }
+        if (e->state < ST_COUNT) { e->key_off = 0; e->shift = 0; e->key_pend = 0; e->transpose = 0; }
         else if (wrapk(e->key_off + e->shift) != 0) { e->key_pend = 1; e->key_tgt = 0; }
         if (e->kstep) { e->kstep = KS_OFF; return 1; }
         return 0;
@@ -2298,6 +2296,14 @@ static int setup_act(jb_t *e, int r) {                  /* white press on an act
     if (r == R_RTEMPO) { if (e->song >= 0 && e->song < 130) TADJ[e->song] = 0; set_bpm(e, song_bpm(e->song)); }
     return 0;
 }
+static int has_melody(void) {                         /* the song loaded has a melody to show */
+#ifdef JB_LEAD
+    return JL.n > 0;
+#else
+    return 0;
+#endif
+}
+static int next_view(int v) { v = (v + 1) % CV_N; return v == CV_MELODY && !has_melody() ? CV_NAMES : v; }
 static uint32_t scan_clock;
 static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
     jb_t *e = &S[pos % 3];
@@ -2310,18 +2316,18 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
     pk_scan();
     if ((scan_clock & 63) == 0) scan_inst((int)((scan_clock >> 6) % 3));
 
-    /* knobs and presses (per block). 1.4 control map, the same on every screen unless the screen says otherwise:
-     *   blue  : plain knob, 12 positions = the key (PLAY only); press (latch flag) = the screen switcher
+    /* knobs and presses (per block). 1.6 control map; a Shift tap steps through the screens (below):
+     *   blue  : plain knob, BLUE_NAV_N positions read relative. PLAY: moves through the song (the bar cursor);
+     *           press (latch flag) = the next chart view: chord names, chord numbers, the melody (when there is one)
      *   green : band volume; press (latch flag) = band mute, on every screen
-     *   white : stepped, relative clicks; press = bit 7 of word 7. PLAY: bar cursor / bar actions. SONGS: browse /
-     *           select. SETUP: row / open or act. Switcher: choose / open.
-     *   red   : stepped, relative clicks; press = bit 15 of word 7 = transport, everywhere. PLAY: tempo. SETUP: value.
-     * Only white and red can be stepped with a push (op1r has two push bits); blue is a plain knob read relative to the
-     * position it had when the key was last set, so a saved preset never moves the key by itself. */
+     *   white : stepped, relative clicks; press = bit 7 of word 7. PLAY: the key, a semitone a click / the bar menu.
+     *           SONGS: browse / select. SETTINGS: row / open or act. MIX, BAND: the row.
+     *   red   : stepped, relative clicks; press = bit 15 of word 7 = transport, everywhere. PLAY: tempo. SETTINGS: value.
+     * Only two knobs can be stepped with a push (op1r has two push bits: white and red), so blue stays a plain knob. */
     int ns = nsongs();
     op1_fx_wrap[pos % 3][2] = 127; op1_fx_wrap[pos % 3][3] = 127;
     int wstep = (op1_fx_param_q15(p, 2) * 127) >> 15, rstep = (op1_fx_param_q15(p, 3) * 127) >> 15;
-    int bidx = op1_fx_list(op1_fx_param_q15(p, 0), 12);
+    int bidx = op1_fx_list(op1_fx_param_q15(p, 0), BLUE_NAV_N);
     int replan = 0, playing = e->state >= ST_COUNT;
     if (e->book_gen != B.gen) {                          /* a new book: its sets and song numbers differ */
         for (int i = 0; i < 130; i++) { SS[i].used = 0; TADJ[i] = 0; }
@@ -2343,7 +2349,7 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
     else if (wstep != e->kprev) { wd = wstep - e->kprev; if (wd > 63) wd -= 127; else if (wd < -63) wd += 127; e->kprev = wstep; }
     if (e->rprev < 0) e->rprev = rstep;
     else if (rstep != e->rprev) { rd = rstep - e->rprev; if (rd > 63) rd -= 127; else if (rd < -63) rd += 127; e->rprev = rstep; }
-    int on_play = e->screen == SCR_PLAY && !e->sw;
+    int on_play = e->screen == SCR_PLAY;
 
     /* Shift: held, it is the mixer (Shift + knobs, the core's words) on every screen; tapped (released within 0.25 s
      * with no knob turned, before the mixer shows), the next screen: PLAY, MIX, BAND, SONGS, SETTINGS, PLAY */
@@ -2362,44 +2368,40 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
             e->sh_blocks = -1;
         }
         e->s_mixshow = e->sh_blocks >= 0 && (e->sh_moved || e->sh_blocks > SH_TAP_BLOCKS);
-        if (tap) { open_screen(e, (e->screen + 1) % SCR_N, playing); e->sw = 0; }
+        if (tap) open_screen(e, (e->screen + 1) % SCR_N, playing);
     }
 
-    /* blue turn: the key. PLAY only (elsewhere a turn just moves the reference). Stopped: at once. Playing: queued for
-     * the next bar line; turning back to the key that plays cancels it. A manual key turns the loop's key cycle off. */
+    /* blue turn: through the song. PLAY only (and not with the bar menu open): the bar cursor, one bar a position, round
+     * from the last bar to the first. Elsewhere a turn only moves the reference. */
     {
-        int actual = wrapk(e->key_off + e->shift);
-        if (e->bidx_prev < 0) { e->bidx_prev = bidx; e->kbase = bidx - actual; }
-        int moved = bidx != e->bidx_prev;
+        if (e->bidx_prev < 0) e->bidx_prev = bidx;           /* the saved position at start is not a turn */
+        int bd = bidx - e->bidx_prev;
         e->bidx_prev = bidx;
-        if (moved && on_play) {
-            int want = wrapk(bidx - e->kbase);
-            if (e->kstep != KS_OFF) { e->kstep = KS_OFF; e->kmsg = 1378; e->pass = 0; replan = 1; }   /* 2 s of KEY CYCLE OFF */
-            if (!playing) { e->key_off = want - e->shift; e->key_pend = 0; e->transpose = e->key_off; }
-            else if (want == actual) e->key_pend = 0;
-            else { e->key_pend = 1; e->key_tgt = want; }
-        } else if (!e->key_pend) e->kbase = bidx - actual;   /* the knob's place now means the key that plays */
+        if (bd && on_play && !e->bm && e->nbars > 0) {
+            if (e->bcur < 0) e->bcur = playing ? e->bar : e->sbar >= 0 ? e->sbar : looping(e) ? loop_lo(e) : 0;
+            e->bcur = wrapn(e->bcur + bd, e->nbars);
+        }
         if (e->kmsg > 0) e->kmsg--;
     }
-    e->transpose = e->key_off; e->s_transpose = e->transpose;
+    /* blue press: PLAY's chart view, names -> numbers -> melody (skipped without one) -> names */
+    if (bpress && on_play) e->cview = next_view(e->cview);
 
-    /* blue press: the switcher opens; pressed again it closes and nothing changes */
-    if (bpress) { if (e->sw) e->sw = 0; else { e->sw = 1; e->sw_row = e->screen; } }
-
-    if (e->sw) {                                         /* switcher: white chooses and opens; red turns do nothing */
-        if (wd) e->sw_row = ((e->sw_row + wd) % SCR_N + SCR_N) % SCR_N;
-        if (wpress) { int to = e->sw_row; e->sw = 0; if (to != e->screen) open_screen(e, to, playing); }
-    } else if (e->screen == SCR_PLAY) {
+    if (e->screen == SCR_PLAY) {
         if (e->bm) {                                     /* bar actions: white chooses, white press confirms */
             int n = bar_actions(e, 0);
             if (wd) e->bm_row = ((e->bm_row + wd) % n + n) % n;
             if (wpress) { if (bar_action_do(e, bar_actions(e, e->bm_row + 1))) replan = 1; }
         } else {
-            if (wd) {                                    /* white: the bar cursor (selects only) */
-                if (e->bcur < 0) e->bcur = playing ? e->bar : e->sbar >= 0 ? e->sbar : looping(e) ? loop_lo(e) : 0;
-                e->bcur = ((e->bcur + wd) % e->nbars + e->nbars) % e->nbars;
+            if (wd) {                                    /* white: the key, a semitone a click. Stopped: at once. Playing:
+                                                          * queued for the next bar line; back to the key that plays
+                                                          * cancels it. A manual key turns the loop's key cycle off. */
+                int actual = wrapk(e->key_off + e->shift), want = wrapk((e->key_pend ? e->key_tgt : actual) + wd);
+                if (e->kstep != KS_OFF) { e->kstep = KS_OFF; e->kmsg = 1378; e->pass = 0; replan = 1; }   /* 2 s of KEY CYCLE OFF */
+                if (!playing) { e->key_off = want - e->shift; e->key_pend = 0; }
+                else if (want == actual) e->key_pend = 0;
+                else { e->key_pend = 1; e->key_tgt = want; }
             }
-            if (wpress) {
+            if (wpress) {                                /* white press: the bar menu, on blue's bar */
                 if (e->bcur < 0) e->bcur = playing ? e->bar : e->sbar >= 0 ? e->sbar : looping(e) ? loop_lo(e) : 0;
                 e->bm = 1; e->bm_row = 0;
             }
@@ -2432,6 +2434,7 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
             if (rd && setup_turn(e, r, rd)) replan = 1;
         }
     }
+    e->transpose = e->key_off; e->s_transpose = e->transpose;
     {   int cs = row_song(e->view, e->row - (e->pend >= 0));
         e->cursor = cs; e->s_cursor = cs; }
     e->s_pend = e->pend; e->s_view = e->view; e->s_row = e->row; e->s_set = e->set; e->s_spos = e->spos;
@@ -2449,7 +2452,7 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
     int32_t len = e->sync ? (half ? bc.len >> 1 : bc.len) : e->bpm ? e->blen : bc.len > 0 ? bc.len : (22050 << 14);
     e->spt = len / JB_TPB;
     int32_t bpt_q8 = e->spt >> 12;                       /* blocks per tick, Q8: spt / (64 << 14) * 256 */
-    if (rpress) {                                        /* red press: transport, on every screen and in the switcher */
+    if (rpress) {                                        /* red press: transport, on every screen */
         if (e->state == ST_STOP) { e->state = ST_ARMED; e->s_state = ST_ARMED; }
         else if (e->state == ST_PLAY && e->kind == BK_CHART && !e->ending) { e->ending = 1; replan = 1; }   /* finish this pass */
         else stop(e);                                    /* count-in, intro, finishing: stop now */
@@ -2652,33 +2655,8 @@ static void draw_mix(void *r, const jb_t *e, int screen) {
     }
     if (!screen) return;
     char vb[16]; vol_text(vb, e);
-    const char *top[4] = {"", vb, "PART", ""}, *bot[4] = {"PUSH:SCREENS", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
+    const char *top[4] = {"", vb, "PART", ""}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
                          (e->imute >> e->mrow) & 1 ? "PUSH:UNMUTE" : "PUSH:MUTE PART", RED_DO[red_next(e)]};
-    legend(r, top, bot);
-}
-/* the switcher (blue press): PLAY / SONGS / SETUP; it stays until a choice or blue again */
-static void draw_switcher(void *r, const jb_t *e) {
-    static const char *const SN[SCR_N] = {"PLAY", "MIX", "BAND", "SONGS", "SETTINGS"};
-    static const char *const SH[SCR_N] = {"CHORDS - BARS - KEY - TEMPO", "LEVELS AND MUTES", "THE MUSICIANS",
-                                          "SET LISTS AND SONGS", "PRACTICE - ARRANGEMENT - SONG"};
-    char buf[32];
-    jb_text(r, OP1_Q10(12), OP1_Q10(8), 1229, "SCREENS", 1229, C_WHITE);
-    {   const char *st = e->s_state == ST_STOP ? "STOPPED" : e->s_state == ST_PLAY ? "PLAYING" : "STARTING";
-        char *p = buf; p = sq_cat(p, st);
-        if (e->s_state == ST_PLAY && e->s_kind == BK_CHART) { p = sq_cat(p, "  BAR "); sq_num(p, (uint32_t)(e->s_bar + 1), 1); }
-        rtext(r, OP1_Q10(308), OP1_Q10(9), 1024, buf, e->s_state == ST_STOP ? C_GREY : C_GREEN); }
-    for (int i = 0; i < SCR_N; i++) {
-        int32_t y = OP1_Q10(24 + i * 18);
-        int sel = i == e->sw_row;
-        if (sel) { arrow(r, OP1_Q10(14), y + OP1_Q10(1), C_WHITE); sq_line(r, OP1_Q10(28), y + OP1_Q10(14), OP1_Q10(308), y + OP1_Q10(14), OP1_Q10(1), C_GREY); }
-        jb_text(r, OP1_Q10(30), y, 1434, SN[i], 1434, sel ? C_WHITE : C_GREY);
-        jb_text(r, OP1_Q10(120), y + OP1_Q10(3), 819, SH[i], 819, C_GREY);
-        if (i == e->screen) rtext(r, OP1_Q10(308), y + OP1_Q10(3), 1024, "NOW", C_BLUE);
-    }
-    jb_text(r, OP1_Q10(12), OP1_Q10(116), 819, "TAP SHIFT ANYWHERE: THE NEXT SCREEN", 819, C_GREY);
-    jb_text(r, OP1_Q10(12), OP1_Q10(126), 1024, "TURN WHITE: CHOOSE   PUSH WHITE: OPEN", 1024, C_WHITE);
-    char vb[16]; vol_text(vb, e);
-    const char *top[4] = {"", vb, "CHOOSE", ""}, *bot[4] = {"PUSH:CANCEL", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", "PUSH:OPEN", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }
 
@@ -2747,7 +2725,7 @@ static void draw_songs(void *r, const jb_t *e) {
     else what = "PUSH WHITE: PLAY IT FROM THE NEXT BAR";
     jb_text(r, OP1_Q10(12), OP1_Q10(124), 1024, what, 1024, wc);
     char vb[16]; vol_text(vb, e);
-    const char *top[4] = {"", vb, "BROWSE", ""}, *bot[4] = {"PUSH:SCREENS", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", "PUSH:SELECT", RED_DO[red_next(e)]};
+    const char *top[4] = {"", vb, "BROWSE", ""}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", "PUSH:SELECT", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }
 
@@ -2833,7 +2811,7 @@ static void draw_setup(void *r, const jb_t *e) {
     }
     char vb[16]; vol_text(vb, e);
     int val = c >= 0 && act != R_BACK && act != R_RKEY && act != R_RTEMPO;
-    const char *top[4] = {"", vb, "ROW", val ? "VALUE" : ""}, *bot[4] = {"PUSH:SCREENS", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
+    const char *top[4] = {"", vb, "ROW", val ? "VALUE" : ""}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
                          c < 0 ? "PUSH:OPEN" : act == R_BACK ? "PUSH:BACK" : act == R_RKEY || act == R_RTEMPO ? "PUSH:RESET" : "", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }
@@ -2855,8 +2833,28 @@ static void draw_band(void *r, const jb_t *e) {
     if (note) jb_text(r, OP1_Q10(26), OP1_Q10(112), 819, note, 819, C_GREY);
     jb_text(r, OP1_Q10(12), OP1_Q10(124), 1024, "TURN RED: CHANGE THE PLAYER", 1024, C_RED);
     char vb[16]; vol_text(vb, e);
-    const char *top[4] = {"", vb, "INSTRUMENT", "PLAYER"}, *bot[4] = {"PUSH:SCREENS", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", "", RED_DO[red_next(e)]};
+    const char *top[4] = {"", vb, "INSTRUMENT", "PLAYER"}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", "", RED_DO[red_next(e)]};
     legend(r, top, bot);
+}
+/* PLAY's chart views (blue press). NUMBERS: each chord as its degree in the key that plays (1, b2 ... 7; a minor
+ * song counts from its minor tonic), the quality as with names. MELODY: the bar's melody notes under its chord. */
+static const char *const DEG[12] = {"1", "b2", "2", "b3", "3", "4", "b5", "5", "b6", "6", "b7", "7"};
+static const char *const CV_NAME[CV_N] = {"NAMES", "NUMBERS", "MELODY"};
+static int32_t draw_cv(void *r, int32_t x, int32_t y, int32_t s, chord_t c, int numbers, int tonic, int32_t w, const uint8_t *col) {
+    if (!numbers) return draw_chord(r, x, y, s, c, w, col);
+    x = jb_text(r, x, y, s, DEG[pcof(c.root - tonic)], w, col);
+    return jb_text(r, x + s / 2, y, s / 2, QUALS[c.q], w * 3 / 4, col);
+}
+static void draw_bar_melody(void *r, int32_t x, int32_t y, int32_t xmax, int bar, int tr, const uint8_t *col) {
+#ifdef JB_LEAD
+    if (bar < 0 || bar >= JB_MAXBARS) return;
+    int k0 = JL.first[bar], k1 = JL.first[bar + 1];
+    if (k0 >= k1) { jb_text(r, x, y, 819, "-", 819, col); return; }    /* a bar of rest */
+    for (int k = k0; k < k1 && x < xmax - OP1_Q10(10); k++)
+        x = jb_text(r, x, y, 819, ROOTS[pcof(JL.notes[k].p + tr)], 819, col) + OP1_Q10(3);
+#else
+    (void)r; (void)x; (void)y; (void)xmax; (void)bar; (void)tr; (void)col;
+#endif
 }
 /* PLAY: the chord now and next, the chart with the bar cursor, the form and anything queued for the next bar */
 static void draw_play(void *r, const jb_t *e) {
@@ -2867,6 +2865,7 @@ static void draw_play(void *r, const jb_t *e) {
     const char *t, *c; int tl, key, minor, cl;
     song_info(e->s_song < nsongs() ? e->s_song : 0, &t, &tl, &key, &minor, &c, &cl);
     int actual = wrapk(e->s_transpose + e->s_shift);
+    int cv = e->cview == CV_MELODY && !has_melody() ? CV_NAMES : e->cview, num = cv == CV_NUMBERS, tonic = pcof(key + actual);
 
     /* top: number and title left; the actual key right (big), its offset smaller */
     {
@@ -2948,13 +2947,13 @@ static void draw_play(void *r, const jb_t *e) {
         p = buf; sq_num(p, (uint32_t)(beat + 1), 1);
         jb_text(r, OP1_Q10(16), OP1_Q10(40), 3482, buf, OP1_Q10(2), C_WHITE);
         nxt = cur_chord(e, 0);
-    } else draw_chord(r, OP1_Q10(16), OP1_Q10(40), 3482, now, OP1_Q10(2), state == ST_PLAY ? C_WHITE : C_GREY);
+    } else draw_cv(r, OP1_Q10(16), OP1_Q10(40), 3482, now, num, tonic, OP1_Q10(2), state == ST_PLAY ? C_WHITE : C_GREY);
     jb_text(r, OP1_Q10(214), OP1_Q10(40), OP1_Q10(1), "NEXT", OP1_Q10(1), C_GREY);
     if (e->s_bpm && e->orig_bpm && e->orig_bpm != e->s_bpm) {   /* a tempo turned this session: the songbook's beside it */
         p = buf; p = sq_cat(p, "ORIG "); p = sq_num(p, (uint32_t)e->orig_bpm, 1); sq_cat(p, " BPM");
         rtext(r, OP1_Q10(308), OP1_Q10(41), 819, buf, C_GREY);
     }
-    draw_chord(r, OP1_Q10(214), OP1_Q10(50), 2048, nxt, 1229, C_GREY);
+    draw_cv(r, OP1_Q10(214), OP1_Q10(50), 2048, nxt, num, e->key_pend ? pcof(key + e->key_tgt) : tonic, 1229, C_GREY);
 
     /* queued for the next bar: a song, a jump, a key; KEY CYCLE OFF after a manual key */
     {
@@ -2973,6 +2972,7 @@ static void draw_play(void *r, const jb_t *e) {
         }
         if (any) { p = sq_cat(p, "  AT NEXT BAR"); jb_text(r, OP1_Q10(16), OP1_Q10(64), 819, buf, 819, C_RED); }
         else if (e->kmsg > 0) jb_text(r, OP1_Q10(16), OP1_Q10(64), 819, "KEY CYCLE OFF", 819, C_BLUE);
+        rtext(r, OP1_Q10(308), OP1_Q10(64), 819, CV_NAME[cv], C_BLUE);   /* the chart view (blue press) */
     }
 
     /* the chart: 3 lines of 4 bars. It follows the bar cursor while there is one, else the bar that plays. */
@@ -2996,8 +2996,12 @@ static void draw_play(void *r, const jb_t *e) {
             c0.root = (int8_t)pcof(c0.root + e->s_shift); c2.root = (int8_t)pcof(c2.root + e->s_shift);
             if (looping(e) && b >= loop_lo(e) && b <= loop_hi(e) && !here)
                 sq_line(r, x0 + OP1_Q10(3), y0 + OP1_Q10(17), x0 + OP1_Q10(70), y0 + OP1_Q10(17), OP1_Q10(1), C_BLUE);
-            if (ceq(c0, c2)) draw_chord(r, x0 + OP1_Q10(5), y0 + OP1_Q10(2), 1434, c0, OP1_Q10(1), col);
-            else { draw_chord(r, x0 + OP1_Q10(4), y0, 1126, c0, OP1_Q10(1), col); draw_chord(r, x0 + OP1_Q10(34), y0 + OP1_Q10(7), 1126, c2, OP1_Q10(1), col); }
+            if (cv == CV_MELODY) {                       /* the chord small, the melody notes under it */
+                int32_t x = draw_chord(r, x0 + OP1_Q10(5), y0 - OP1_Q10(1), 819, c0, OP1_Q10(1), C_GREY);
+                if (!ceq(c0, c2)) draw_chord(r, x + OP1_Q10(4), y0 - OP1_Q10(1), 819, c2, OP1_Q10(1), C_GREY);
+                draw_bar_melody(r, x0 + OP1_Q10(5), y0 + OP1_Q10(8), x0 + OP1_Q10(72), b, actual, col);
+            } else if (ceq(c0, c2)) draw_cv(r, x0 + OP1_Q10(5), y0 + OP1_Q10(2), 1434, c0, num, tonic, OP1_Q10(1), col);
+            else { draw_cv(r, x0 + OP1_Q10(4), y0, 1126, c0, num, tonic, OP1_Q10(1), col); draw_cv(r, x0 + OP1_Q10(34), y0 + OP1_Q10(7), 1126, c2, num, tonic, OP1_Q10(1), col); }
         }
     }
 
@@ -3019,13 +3023,14 @@ static void draw_play(void *r, const jb_t *e) {
         jb_text(r, x0 + OP1_Q10(6), y1 - OP1_Q10(9), 819, "TURN: CHOOSE  PUSH: DO IT", 819, C_GREY);
     }
 
-    /* legend: blue key + offset, green volume, white bar, red tempo */
-    char kb[16], vb[16], wb[16], rb[16];
-    p = kb; p = sq_cat(p, "KEY "); p = sq_cat(p, actual >= 0 ? "+" : "-"); sq_num(p, (uint32_t)iabs(actual), 1);
+    /* legend: blue bar + the next view, green volume, white key + bar menu, red tempo */
+    char kb[16], vb[16], wb[16], rb[16], nb[16];
+    p = kb; p = sq_cat(p, "BAR "); sq_num(p, (uint32_t)((e->bcur >= 0 ? e->bcur : state == ST_PLAY ? bar : start_bar) + 1), 1);
+    p = nb; p = sq_cat(p, "PUSH:"); sq_cat(p, CV_NAME[next_view(cv)]);
     vol_text(vb, e);
-    p = wb; p = sq_cat(p, "BAR "); sq_num(p, (uint32_t)((e->bcur >= 0 ? e->bcur : state == ST_PLAY ? bar : start_bar) + 1), 1);
+    p = wb; p = sq_cat(p, "KEY "); p = sq_cat(p, actual >= 0 ? "+" : "-"); sq_num(p, (uint32_t)iabs(actual), 1);
     p = rb; if (e->s_bpm) { p = sq_num(p, (uint32_t)e->s_bpm, 1); sq_cat(p, " BPM"); } else sq_cat(p, "OP-1 BPM");
-    const char *top[4] = {kb, vb, wb, rb}, *bot[4] = {"PUSH:SCREENS", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", e->bm ? "PUSH:DO IT" : "PUSH:BAR MENU", RED_DO[red_next(e)]};
+    const char *top[4] = {kb, vb, wb, rb}, *bot[4] = {nb, e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", e->bm ? "PUSH:DO IT" : "PUSH:BAR MENU", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }
 
@@ -3035,7 +3040,6 @@ static void jb_screen_update(void *scr, int dt) {
     int pos = op1_fx_screen_pos() % 3;
     const jb_t *e = &S[pos];
     if (e->s_mixshow && e->screen != SCR_MIX) { draw_mix(r, e, 0); return; }   /* Shift held: the mixer */
-    if (e->sw) { draw_switcher(r, e); return; }
     switch (e->screen) {
     case SCR_MIX: draw_mix(r, e, 1); break;
     case SCR_BAND: draw_band(r, e); break;
