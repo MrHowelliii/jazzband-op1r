@@ -2060,6 +2060,10 @@ done:
     if (v->type <= VT_STICK && g1 < 3) v->active = 0;
 }
 
+#ifdef JB_LEAD
+#include "jb_lead.c"                                    /* the melody (web build now; the OP-1 with songbook melodies) */
+#endif
+
 /* ------------------------------------------------------------- transport */
 
 static void stop(jb_t *e);
@@ -2074,7 +2078,10 @@ static void do_tick(jb_t *e, int32_t blocks_per_tick_q8) {
     for (int i = 0; i < e->nev; i++) if (e->ev[i].tick == e->tick) trigger(e, &e->ev[i], blocks_per_tick_q8);
 #endif
 #ifdef JB_TICK_HOOK
-    JB_TICK_HOOK(e, blocks_per_tick_q8);                 /* web build: the lead line plays on the band's own ticks */
+    JB_TICK_HOOK(e, blocks_per_tick_q8);                 /* web build: MIDI clock */
+#endif
+#ifdef JB_LEAD
+    jl_tick(e, blocks_per_tick_q8);                      /* the lead line plays on the band's own ticks */
 #endif
     if (++e->tick >= e->tpbar) {
         /* one bar line, one order: a queued song first (it brings its own key, jump and settings: any queued key or
@@ -2113,6 +2120,9 @@ static void stop(jb_t *e) {
     e->state = ST_STOP; e->s_state = ST_STOP; clear_pend(e); e->jump = -1; e->bm = 0;
     apply_key(e);                                        /* stopped: a queued key takes effect now */
     for (int i = 0; i < JB_VOICES; i++) if (e->v[i].active) { e->v[i].len = 0; e->v[i].rel = JB_REL_STOP; }
+#ifdef JB_LEAD
+    if (e == &S[OP1_FX_MASTER]) jl_release();           /* the melody lets go too */
+#endif
 }
 
 /* Shift words. Layer 1 (0..3): levels for drums, bass, piano, guitar (fine).
@@ -2425,6 +2435,9 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
     }
     int any = 0;
     for (int i = 0; i < JB_VOICES; i++) if (e->v[i].active) { render_voice(e, &e->v[i], L, R, Gb); any = 1; }
+#ifdef JB_LEAD
+    if (jl_render(e, L, R)) any = 1;
+#endif
     if (!any && e->state == ST_STOP) {   /* idle: no CPU, and no fixed-point residue left in the body filters */
         e->b1l = e->b1b = e->b2l = e->b2b = e->blp = 0;
         return;

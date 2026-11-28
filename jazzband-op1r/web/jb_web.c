@@ -7,6 +7,7 @@
  * Songs come in as bars of per-beat chords (jbw_load) and a melody (jbw_lead_*). The OP-1 screen and knobs are not
  * used: the page sets the engine's fields (tempo, feel, players, loops, choruses...) directly. */
 #define JB_WEB 1
+#include <stdint.h>
 #ifndef __wasm__
 #include <string.h>                                      /* a native build (the iOS app) has libc */
 #endif
@@ -19,6 +20,17 @@ static void web_trigger(void *e, const void *ev, int bpt_q8);
 #define JB_VOICE_HOOK(e, v) web_voice((void *)(e), (void *)(v))
 static void web_voice(void *e, void *v);
 static int web_gen(void *e);
+#define JB_LEAD 1                                        /* the shared melody (plugins/jazzband/jb_lead.c) */
+#define JL_NOTE_HOOK(e, note, vel, wait, len, bpt, dur) web_lead_note((void *)(e), note, vel, wait, len, bpt, dur)
+#define JL_WANT_NOTES ((midi_route >> 4) & 1)
+static int web_lead_note(void *e, int note, int vel, int wait, int len_samples, int bpt_q8, int dur_ticks);
+static unsigned midi_route;                              /* bit i: instrument i (0 drums .. 3 guitar, 4 melody) to MIDI */
+#if __has_include("trumpet-data.h")                      /* the play-along's muted trumpet (its build writes the header) */
+#define JB_TRUMPET 1
+#define JL_RENDER_HOOK(e, L, R) web_lead_render((void *)(e), L, R)
+static int web_lead_render(void *e, int32_t *L, int32_t *R);
+static void trumpet_on(int note, int vel, int wait, int len_samples);
+#endif
 #include "../plugins/jazzband/jazzband.c"
 
 int host_lines_n;
@@ -172,14 +184,11 @@ EXPORT(jbw_bar) int jbw_bar(void) { return E()->bar; }
 EXPORT(jbw_tick) int jbw_tick(void) { return E()->tick; }
 EXPORT(jbw_shift) int jbw_shift(void) { return E()->shift; }
 
-/* ------------------------------------------------------------------ the lead line */
-typedef struct { uint16_t bar, t, d; uint8_t p, v; } lnote_t;   /* t, d: 48ths of a quarter note from the bar start */
+/* ------------------------------------------------------------------ the lead line (jb_lead.c plays it) */
+typedef jl_note_t lnote_t;                              /* t, d: 48ths of a quarter note from the bar start */
 #define LEAD_MAX 12000
 static lnote_t LN[LEAD_MAX];
-static int lead_n, lead_first[JB_MAXBARS + 1];
-static lnote_t PICK[32]; static int pick_n;             /* the pickup: t from the start of the count-in bar */
-static uint32_t lead_mask = 0xFFFFFFFFu;                /* bit c-1: the lead plays in chorus c (beyond 32: bit 31) */
-static int lead_sound, lead_level = 26000, lead_oct;    /* sound: 0 synth (horn), 1 piano pack, 2 guitar pack, 3 vibes, 6 the lead pack (sax) */
+static lnote_t PICK[32];                                /* the pickup: t from the start of the count-in bar */
 static int human = 60;                                  /* 0 = exactly on the grid .. 100 = loose */
 static uint32_t hrng = 0x1234567u;
 static int hrand(int n) { hrng = hrng * 1664525u + 1013904223u; return n > 0 ? (int)((hrng >> 10) % (uint32_t)n) : 0; }
@@ -190,21 +199,25 @@ EXPORT(jbw_pick_buf) lnote_t *jbw_pick_buf(void) { return PICK; }
 EXPORT(jbw_lead_max) int jbw_lead_max(void) { return LEAD_MAX; }
 /* notes written at jbw_lead_buf, sorted by bar then t */
 EXPORT(jbw_lead_set) void jbw_lead_set(int n, int npick) {
-    lead_n = n < 0 ? 0 : n > LEAD_MAX ? LEAD_MAX : n; pick_n = npick < 0 ? 0 : npick > 32 ? 32 : npick;
-    int k = 0;
-    for (int b = 0; b <= JB_MAXBARS; b++) { while (k < lead_n && LN[k].bar < b) k++; lead_first[b] = k; }
+    jl_set(LN, n < 0 ? 0 : n > LEAD_MAX ? LEAD_MAX : n, PICK, npick < 0 ? 0 : npick > 32 ? 32 : npick);
 }
-EXPORT(jbw_lead_mask) void jbw_lead_mask(uint32_t m) { lead_mask = m; }
-EXPORT(jbw_lead_sound) void jbw_lead_sound(int s, int level, int oct) { lead_sound = s < 0 || s > 6 ? 0 : s; lead_level = level; lead_oct = oct; }
+EXPORT(jbw_lead_mask) void jbw_lead_mask(uint32_t m) { JL.mask = m; }
+/* sounds: 0 horn, 1 piano pack, 2 guitar (the melody guitar pack when loaded), 3 vibes, 5 bass pack (jb_lead.c);
+ * 4 the muted trumpet (when the build has trumpet-data.h), 6 the lead pack (sax) */
+#ifdef JB_TRUMPET
+#define LEAD_FALLBACK 4
+#else
+#define LEAD_FALLBACK 0
+#endif
+EXPORT(jbw_lead_sound) void jbw_lead_sound(int s, int level, int oct) { jl_sound(s >= 0 && s <= 6 ? s : LEAD_FALLBACK, level, oct); }
 
 /* MIDI out: the parts the page sends to another instrument (an OP-1, a synth) as note events, timed from the start
  * of the current render call; the page reads them after each call (jbw_midi_*) and turns them into MIDI. */
 typedef struct { uint8_t inst, note, vel, kind; int32_t delay, len; } mev_t;   /* kind 0 note, 1 clock (24 ppq) */
 #define MQ_MAX 128
 static mev_t MQ[MQ_MAX]; static int mq_n, mq_base;
-static uint32_t midi_route;                               /* bit i: instrument i (0 drums .. 3 guitar, 4 melody) */
 static int midi_clock;
-EXPORT(jbw_midi_route) void jbw_midi_route(int mask, int clock) { midi_route = (uint32_t)mask; midi_clock = clock; }
+EXPORT(jbw_midi_route) void jbw_midi_route(int mask, int clock) { midi_route = (unsigned)mask; midi_clock = clock; }
 EXPORT(jbw_midi_buf) mev_t *jbw_midi_buf(void) { return MQ; }
 EXPORT(jbw_midi_n) int jbw_midi_n(void) { return mq_n; }
 static void mq_push(int inst, int note, int vel, int delay, int len, int kind) {
@@ -249,35 +262,18 @@ static void web_trigger(void *e_, const void *ev_, int bpt_q8) {
     }
 }
 
-/* synth lead voices: float, mono, panned slightly left */
+/* the web build's recorded lead voices, against jb_lead.c's horn (web/test) */
 #ifndef GLEAD_PK_G
 #define GLEAD_PK_G 1400                                 /* the melody guitar against the synth lead (web/test) */
 #endif
 #ifndef LEAD_PK_G
 #define LEAD_PK_G 1600                                  /* a sustained note sits a little under the synth lead (web/test) */
 #endif
-typedef struct {
-    int on, wait, len, age, rel;                          /* samples: before start, gate, since start; releasing */
-    float f, ph, ph2, env, lp, bp, vel, vib, glide;
-    int kind;
-} lvoice_t;
-#define NLV 4
-static lvoice_t LV[NLV];
-static float FREQ[128];
-static uint32_t lrng = 12345;
-static float lnoise(void) { lrng = lrng * 1664525u + 1013904223u; return (float)(int32_t)lrng * (1.0f / 2147483648.0f); }
 static float fsin(float ph) {                             /* ph in turns */
     ph -= (float)(int)ph; if (ph < 0) ph += 1;
     float x = ph * 8192.0f; int i = (int)x; float fr = x - i;
     return (host_sine[i & 8191] + (host_sine[(i + 1) & 8191] - host_sine[i & 8191]) * fr) * (1.0f / 32767.0f);
 }
-static void lead_tables(void) {
-    double f = 440.0, r = 1.0594630943592953;
-    FREQ[69] = 440.0f;
-    for (int n = 70; n < 128; n++) { f *= r; FREQ[n] = (float)f; }
-    f = 440.0; for (int n = 68; n >= 0; n--) { f /= r; FREQ[n] = (float)f; }
-}
-
 /* ---- the melody guitar's expression. A sampler playing a lead sheet picks every note the same way and holds it
  * dead still; a guitarist slides into some notes, hammers on and pulls off between close ones, and bends held notes
  * with finger vibrato (on a guitar the pitch only goes up). Per voice: the pitch in cents around the note, applied
@@ -349,8 +345,13 @@ static void web_voice(void *e_, void *v_) {
     }
     v->pk_inc = (uint32_t)(gx_inc(g->z, g->note) * gx_ratio(c));
 }
-static void lead_note_on(jb_t *e, int note, int vel, int wait, int len_samples, int bpt_q8, int dur_ticks) {
-    if (note < 0) note = 0; if (note > 127) note = 127;
+static int web_lead_note(void *e_, int note, int vel, int wait, int len_samples, int bpt_q8, int dur_ticks) {
+    jb_t *e = (jb_t *)e_; (void)bpt_q8; (void)dur_ticks;
+    if ((midi_route >> 4) & 1) mq_push(4, note, vel, wait, len_samples, 0);
+    if (JL.level <= 0) return 1;
+    if (note < 0) note = 0;
+    if (note > 127) note = 127;
+    int lead_sound = JL.sound, lead_level = JL.level;
     if (lead_sound == 2 && PKS.ok[PK_GLEAD]) {             /* the melody guitar: its own pack, an octave under the page
                                                            * (guitar sounds an octave below written), played like a player
                                                            * plays a head: see gx_* (slides, hammer-ons, vibrato) */
@@ -364,7 +365,7 @@ static void lead_note_on(jb_t *e, int note, int vel, int wait, int len_samples, 
         if (ours && human && step >= 1 && step <= 2 && prev->len > 0 && start - prev_end < 2200 && start - prev_end > -2200
             && len_samples < 44100 * 45 / 100 && hrand(100) < 55 && gx_legato(prev, n2, wait + lay, len_samples)) {
             prev_note = n2; prev_end = start + len_samples;
-            return;
+            return 1;
         }
         const jbzone_t *pz = pk_zone(PK_GLEAD, n2, vel2);
         if (pz) {
@@ -385,25 +386,8 @@ static void lead_note_on(jb_t *e, int note, int vel, int wait, int len_samples, 
             pv->wait = wait + lay;
             gx_start(e, pv, pz, n2, len_samples, prev_note, start - prev_end);
             prev = pv; prev_d = pv->pk_d; prev_note = n2; prev_end = start + len_samples;
-            return;
+            return 1;
         }
-    }
-    if (lead_sound == 1 || lead_sound == 2) {             /* a band voice from the piano or guitar pack, at the lead level */
-        int inst = lead_sound == 1 ? I_PIANO : I_GUITAR, li = inst == I_PIANO ? 2 : 3;
-        int32_t keep = e->lvl[li];
-        e->lvl[li] = (lead_level * 40960) >> 15;
-        int sn = e->strum_n; e->strum_n = 0;
-        ev_t ev = { 0, (uint8_t)inst, (uint8_t)note, (uint8_t)vel, (uint8_t)(dur_ticks < 1 ? 1 : dur_ticks > 255 ? 255 : dur_ticks) };
-        int32_t g0[JB_VOICES]; const uint8_t *d0[JB_VOICES]; uint8_t a0[JB_VOICES];
-        for (int i = 0; i < JB_VOICES; i++) { a0[i] = e->v[i].active; g0[i] = e->v[i].g; d0[i] = e->v[i].pk_d; }
-        trigger(e, &ev, bpt_q8);
-        for (int i = 0; i < JB_VOICES; i++) {            /* the new voice: start it inside the tick, in the centre */
-            voice_t *v = &e->v[i];
-            if (v->active && (!a0[i] || v->g != g0[i] || v->pk_d != d0[i])) { v->wait = wait; v->pl = v->pr = 23170; }
-        }
-        e->strum_n = sn; e->lvl[li] = keep;
-        (void)len_samples;
-        return;
     }
     if (lead_sound == 6) {                                 /* the recorded lead instrument (4 and 5 are left to the site's own build) */
         static voice_t *prev; static const uint8_t *prev_d;
@@ -428,86 +412,60 @@ static void lead_note_on(jb_t *e, int note, int vel, int wait, int len_samples, 
             pv->len = len_samples / OP1_FX_BLOCK; if (pv->len < 6) pv->len = 6;
             pv->wait = wait + (150 + hrand(260)) * human / 60;        /* a horn lays back */
             prev = pv; prev_d = pv->pk_d;
-            return;
+            return 1;
         }
     }
-    static int rr;
-    lvoice_t *v = &LV[0];                                  /* horn: monophonic, the newest note takes the voice (legato) */
-    if (lead_sound == 3) { rr = (rr + 1) % NLV; v = &LV[rr]; }   /* vibes: notes ring over each other */
-    int legato = lead_sound == 0 && v->on && !v->rel && v->age > 0;
-    v->kind = lead_sound;
-    v->wait = wait; v->len = len_samples; v->rel = 0;
-    v->vel = 0.35f + 0.65f * vel / 127.0f;
-    if (legato && lead_sound == 0) { v->glide = v->f; }
-    else { v->glide = FREQ[note]; v->age = 0; v->env = 0; v->ph = 0; v->ph2 = 0; v->lp = v->bp = 0; v->vib = 0; }
-    v->f = FREQ[note];
-    v->on = 1;
+#ifdef JB_TRUMPET
+    if (lead_sound == 4) { trumpet_on(note, vel, wait, len_samples); return 1; }
+#endif
+    return 0;                                              /* jb_lead.c: horn, piano, guitar, vibes, bass */
 }
-static void web_tick(void *ev_, int bpt_q8) {
-    jb_t *e = (jb_t *)ev_;
-    if (e != &S[POS]) return;
-    if (midi_clock && (e->state == ST_PLAY || e->state == ST_COUNT)) {   /* the engine's 12 ticks a beat -> MIDI's 24 */
-        int32_t spt_s = e->spt >> 14; mq_push(0, 0, 1, 0, 0, 1); mq_push(0, 0, 1, spt_s / 2, 0, 1);
-    }
-    if (lead_level <= 0 && !((midi_route >> 4) & 1)) return;
-    const lnote_t *a = 0; int n = 0;
-    if (e->state == ST_COUNT) { a = PICK; n = pick_n; }
-    else if (e->state == ST_PLAY && e->kind == BK_CHART && e->bar >= 0 && e->bar < e->nbars) {
-        int c = e->chorus < 1 ? 1 : e->chorus > 32 ? 32 : e->chorus;
-        if (!((lead_mask >> (c - 1)) & 1)) return;
-        a = LN + lead_first[e->bar]; n = lead_first[e->bar + 1] - lead_first[e->bar];
-    } else return;
-    int lo = e->tick * 4, hi = lo + 4;
-    int32_t spt_s = e->spt >> 14;                         /* samples per engine tick */
-    for (int i = 0; i < n; i++) {
-        if (a[i].t < lo || a[i].t >= hi) continue;
-        int wait = (a[i].t - lo) * spt_s / 4;
-        int len = (int)((int64_t)a[i].d * spt_s / 4);
-        int note = a[i].p + e->transpose + e->shift + 12 * lead_oct;
-        if ((midi_route >> 4) & 1) mq_push(4, note, a[i].v, wait, len, 0);
-        if (lead_level > 0) lead_note_on(e, note, a[i].v, wait, len, bpt_q8, (a[i].d + 2) / 4);
-    }
+#ifdef JB_TRUMPET
+/* the muted trumpet: six 2 s recordings at 22.05 kHz (the second half loops), the nearest one resampled; notes ring
+ * over each other. Float: web only. */
+#include "trumpet-data.h"
+static const int trumpet_roots[6] = {58, 60, 68, 74, 77, 81};
+typedef struct { int on, rel, wait, len, zone; float pos, step, env, vel; } tvoice_t;
+#define NTV 4
+static tvoice_t TV[NTV]; static int tv_rr;
+static float note_hz(int n) { float f = 440.0f; while (n > 69) { f *= 1.0594630943592953f; n--; } while (n < 69) { f /= 1.0594630943592953f; n++; } return f; }
+static void trumpet_on(int note, int vel, int wait, int len_samples) {
+    tv_rr = (tv_rr + 1) % NTV; tvoice_t *v = &TV[tv_rr];
+    int zone = 0;
+    while (zone < 5 && 2 * note > trumpet_roots[zone] + trumpet_roots[zone + 1]) zone++;
+    v->zone = zone; v->pos = 0; v->step = 0.5f * note_hz(note) / note_hz(trumpet_roots[zone]);
+    v->env = 1; v->vel = 0.35f + 0.65f * vel / 127.0f;
+    v->wait = wait; v->len = len_samples; v->rel = 0; v->on = 1;
 }
-static void lead_render(float *L, float *R, int frames) {
-    float lvl = lead_level / 32768.0f;
-    for (int vi = 0; vi < NLV; vi++) {
-        lvoice_t *v = &LV[vi];
+static int web_lead_render(void *e_, int32_t *L, int32_t *R) {
+    (void)e_;
+    float gl = JL.level * 1.1287f, gr = gl * 0.5f / 0.62f;   /* as jb_lead.c's voices on the bus */
+    int any = 0;
+    for (int i = 0; i < NTV; i++) {
+        tvoice_t *v = &TV[i];
         if (!v->on) continue;
-        for (int n = 0; n < frames; n++) {
+        any = 1;
+        for (int n = 0; n < OP1_FX_BLOCK; n++) {
             if (v->wait > 0) { v->wait--; continue; }
-            float target = v->rel ? 0.0f : 1.0f;
-            float s;
-            if (v->kind == 3) {                           /* vibes: two-operator FM bell, motor tremolo */
-                if (v->age == 0) v->env = 1.0f;
-                v->env *= v->rel ? 0.99965f : 0.99996f;
-                float mod = fsin(v->ph2) * 1.2f * v->env;
-                s = fsin(v->ph + mod * 0.15f) * v->env * (0.8f + 0.2f * fsin(v->vib));
-                v->ph += v->f / 44100.0f; v->ph2 += v->f * 4.0f / 44100.0f; v->vib += 5.5f / 44100.0f;
-                if (v->ph > 1) v->ph -= 1; if (v->ph2 > 1) v->ph2 -= 1; if (v->vib > 1) v->vib -= 1;
-                if (v->env < 0.0005f) { v->on = 0; break; }
-            } else {                                      /* horn: band-limited saw through a resonant low-pass */
-                float a = v->rel ? 0.0009f : (v->age < 1200 ? 0.0016f : 0.0004f);
-                v->env += (target * (v->age < 9000 ? 1.0f : 0.82f) - v->env) * a;
-                v->glide += (v->f - v->glide) * 0.004f;
-                float vib = v->age > 11000 ? fsin(v->vib) * 0.006f * (v->age < 30000 ? (v->age - 11000) / 19000.0f : 1.0f) : 0.0f;
-                v->vib += 5.2f / 44100.0f; if (v->vib > 1) v->vib -= 1;
-                float inc = v->glide * (1.0f + vib) / 44100.0f;
-                v->ph += inc; if (v->ph >= 1) v->ph -= 1;
-                float t = v->ph, saw = 2 * t - 1;
-                if (t < inc) { float x = t / inc; saw -= x + x - x * x - 1; }                 /* polyBLEP */
-                else if (t > 1 - inc) { float x = (t - 1) / inc; saw -= x * x + x + x + 1; }
-                float x = saw * 0.8f + lnoise() * 0.04f * v->env;
-                float fc = (350.0f + v->glide * 1.6f) * (0.35f + 1.3f * v->env * v->vel);
-                if (fc > 9000) fc = 9000;
-                float g = fc * (6.2831853f / 44100.0f); if (g > 0.9f) g = 0.9f;
-                v->lp += g * v->bp; float hp = x - v->lp - 0.9f * v->bp; v->bp += g * hp;   /* state-variable filter */
-                s = v->lp * v->env * v->vel * 0.9f;
-                if (v->rel && v->env < 0.0005f) { v->on = 0; break; }
-            }
-            v->age++;
+            int k = (int)v->pos; float fr = v->pos - k;
+            const int16_t *pcm = trumpet_pcm[v->zone];
+            int next = k + 1 == 44100 ? 22050 : k + 1;
+            float s = (pcm[k] + (pcm[next] - pcm[k]) * fr) * (1.0f / 32768.0f) * v->env * v->vel;
+            v->pos += v->step; if (v->pos >= 44100) v->pos -= 22050;
             if (!v->rel && --v->len <= 0) v->rel = 1;
-            L[n] += s * lvl * 0.62f; R[n] += s * lvl * 0.5f;
+            if (v->rel) v->env *= 0.997f;
+            if (v->env < 0.0005f) { v->on = 0; break; }
+            L[n] += (int32_t)(s * gl); R[n] += (int32_t)(s * gr);
         }
+    }
+    return any;
+}
+#endif
+static void web_tick(void *ev_, int bpt_q8) {           /* MIDI clock: the engine's 12 ticks a beat -> MIDI's 24 */
+    jb_t *e = (jb_t *)ev_; (void)bpt_q8;
+    if (e != &S[POS]) return;
+    if (midi_clock && (e->state == ST_PLAY || e->state == ST_COUNT)) {
+        int32_t spt_s = e->spt >> 14; mq_push(0, 0, 1, 0, 0, 1); mq_push(0, 0, 1, spt_s / 2, 0, 1);
     }
 }
 
@@ -603,7 +561,7 @@ static void drums_solo(jb_t *e) {                        /* trading: the drummer
 static int trading_now(jb_t *e) {                        /* the drums' turn: a solo chorus (no melody), every other 4 or 8 */
     if (!trade || e->kind != BK_CHART || e->state != ST_PLAY || e->bar < 0) return 0;
     int c = e->chorus < 1 ? 1 : e->chorus > 32 ? 32 : e->chorus;
-    if ((lead_mask >> (c - 1)) & 1) return 0;
+    if ((JL.mask >> (c - 1)) & 1) return 0;
     return (e->bar / trade) & 1;
 }
 static int web_gen(void *ev) {
@@ -626,10 +584,28 @@ static int web_gen(void *ev) {
     return 1;
 }
 
+/* a tap on the score: cue that bar's downbeat inside the current chorus */
+EXPORT(jbw_seek) void jbw_seek(int bar) {
+    jb_t *e = E();
+    if (e->state == ST_STOP || bar < 0 || bar >= e->nbars) return;
+    for (int i = 0; i < JB_VOICES; i++) e->v[i].active = 0;
+    jl_silence();
+#ifdef JB_TRUMPET
+    for (int i = 0; i < NTV; i++) TV[i].on = 0;
+#endif
+    e->state = e->s_state = ST_PLAY;
+    e->bar = e->s_bar = bar;
+    e->tick = e->s_beat = 0;
+    e->acc = e->spt;
+    e->kind = BK_CHART;
+    e->jump = -1;
+    e->ending = e->tag_i = e->pv_ok = e->skip_down = e->crash_next = e->gv = 0;
+    make_bar(e, &e->vb, bar, BK_CHART, e->shift, 0);
+    plan_next(e);
+}
+
 /* ------------------------------------------------------------------ audio */
 EXPORT(jbw_render) void jbw_render(void) {              /* 128 frames into OUTL / OUTR, floats */
-    static int tables;
-    if (!tables) { lead_tables(); tables = 1; }
     mq_n = 0; lead_clock += 128;
     for (int h = 0; h < 2; h++) {
         mq_base = h * OP1_FX_BLOCK;
@@ -637,7 +613,6 @@ EXPORT(jbw_render) void jbw_render(void) {              /* 128 frames into OUTL 
         FX_jazzband.render_stereo(POS, l, r, knobs);
         for (int n = 0; n < OP1_FX_BLOCK; n++) { OUTL[h * 64 + n] = l[n] * (1.0f / 32768.0f); OUTR[h * 64 + n] = r[n] * (1.0f / 32768.0f); }
     }
-    lead_render(OUTL, OUTR, 128);
 }
 
 #ifdef __wasm__

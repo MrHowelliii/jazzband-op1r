@@ -2,7 +2,7 @@ CC = cc
 HOST_FLAGS = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 INCLUDES = -Imock -Iplugins/jazzband -DJB_HOST_OP1_TEMPO
 
-.PHONY: test preview test-songbook test-styles test-usb test-packs test-setlists test-form test-all
+.PHONY: test test-lead preview test-songbook test-styles test-usb test-packs test-setlists test-form test-all
 
 out/host_test_sanitized: test/host_test.c plugins/jazzband/jazzband.c plugins/jazzband/jb_tables.h mock/op1_plugin.h mock/seq/seq_text.h
 	mkdir -p out
@@ -48,4 +48,9 @@ test-packs:
 	./out/packs_test packs/out
 	python3 render_frames.py out/packs_frames.txt out/packs-preview.png || true
 
-test-all: test test-styles test-songbook test-usb test-packs test-setlists test-form
+test-lead:
+	mkdir -p out
+	$(CC) $(HOST_FLAGS) $(INCLUDES) test/lead_test.c -lm -o out/lead_test
+	./out/lead_test
+
+test-all: test test-lead test-styles test-songbook test-usb test-packs test-setlists test-form
