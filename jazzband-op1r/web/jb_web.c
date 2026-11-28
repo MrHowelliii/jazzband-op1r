@@ -97,7 +97,10 @@ EXPORT(jbw_load) void jbw_load(int nbars, int beats, int bpm, int feel) {
     e->nbars = nbars; e->nb = beats == 3 ? 3 : 4; e->tpbar = e->nb * JB_TPB;
     for (int b = 0; b < nbars; b++) {
         const uint8_t *s = BARBUF + 9 * b;
-        for (int k = 0; k < 4; k++) { e->bars[b].beat[k].root = (int8_t)(s[2 * k] % 12); e->bars[b].beat[k].q = s[2 * k + 1] % 9; }
+        for (int k = 0; k < 4; k++) {          /* root | colours low nibble << 4, quality | colours high nibble << 4 */
+            e->bars[b].beat[k].root = (int8_t)((s[2 * k] & 15) % 12); e->bars[b].beat[k].q = (s[2 * k + 1] & 15) % 9;
+            e->bars[b].beat[k].x = (uint8_t)((s[2 * k] >> 4) | (s[2 * k + 1] & 0xF0));
+        }
         e->bars[b].section = (char)s[8];
     }
     e->song = 200; e->loaded = 0; e->book_gen = B.gen;          /* not a songbook song: nothing is saved per song */
@@ -564,7 +567,7 @@ static void bass_samba(jb_t *e, const chord_t *c) {      /* each half bar: root 
     const int lo = 28, hi = 48; int last = e->bass_last;
     for (int h = 0; h * 24 < e->tpbar; h++) {
         chord_t ch = c[h * 2];
-        int r = nearest(ch.root, last, lo, hi), f = nearest(pcof(ch.root + fifth(ch.q)), r - 5, lo, hi);
+        int r = nearest(ch.root, last, lo, hi), f = nearest(pcof(ch.root + fifth(ch)), r - 5, lo, hi);
         add(e, h * 24, I_BASS, r, 100, 8);
         if (h * 24 + 12 < e->tpbar) { add(e, h * 24 + 9, I_BASS, r, 70, 2); add(e, h * 24 + 12, I_BASS, f, 90, 10); }
         last = f;
@@ -577,7 +580,7 @@ static void bass_even(jb_t *e, const chord_t *c) {       /* even eighths: root o
     add(e, 0, I_BASS, r, 100, 10);
     if (18 < e->tpbar) add(e, 18, I_BASS, r, 80, 5);
     if (24 < e->tpbar) {
-        int n = ceq(c[2], c[0]) ? nearest(pcof(c[0].root + fifth(c[0].q)), r, lo, hi) : nearest(c[2].root, r, lo, hi);
+        int n = ceq(c[2], c[0]) ? nearest(pcof(c[0].root + fifth(c[0])), r, lo, hi) : nearest(c[2].root, r, lo, hi);
         add(e, 24, I_BASS, n, 92, 10); last = n;
         if (42 < e->tpbar && chance(e, 600)) { int o = fold(n + 12, lo, hi + 12); add(e, 42, I_BASS, o, 72, 4); }
     }

@@ -30,6 +30,8 @@
 /* ------------------------------------------------------------------ data */
 
 enum { Q_MAJ7, Q_MIN7, Q_DOM7, Q_HALFDIM, Q_DIM7, Q_MIN6, Q_MAJ6, Q_DOM7B9, Q_MINMAJ7, Q_NUM };
+/* chord colours on top of the quality: the tensions a chart asks for (b9, #9, #11, b13, sus, #5, a plain 9, altered) */
+enum { X_B9 = 1, X_S9 = 2, X_S11 = 4, X_B13 = 8, X_SUS = 16, X_S5 = 32, X_N9 = 64, X_ALT = 128 };
 enum { I_DRUMS, I_BASS, I_PIANO, I_GUITAR };
 enum { D_KICK, D_SNARE, D_RIDE, D_HAT, D_CRASH, D_STICK, D_TOMH, D_TOML, D_SHAKER, D_CONGA, D_N };
 enum { VT_KICK, VT_SNARE, VT_RIDE, VT_HAT, VT_CRASH, VT_STICK, VT_BASS, VT_PIANO, VT_GUITAR, VT_SMP, VT_EP, VT_FMB, VT_PK };
@@ -52,7 +54,7 @@ enum { SRC_SAMPLE, SRC_SYNTH_A, SRC_SYNTH_B };
 static const int8_t SLOT_INST[3] = {5, 6, 7};   /* piano: slot 6, bass: slot 7, guitar: slot 8 (index = inst - 1) */
 #define INST_IDX(inst) ((inst) == I_PIANO ? 0 : (inst) == I_BASS ? 1 : 2)
 
-typedef struct { int8_t root; uint8_t q; } chord_t;
+typedef struct { int8_t root; uint8_t q; uint8_t x; } chord_t;
 typedef struct { chord_t beat[4]; char section; } bar_t;
 typedef struct { const char *title; int8_t key, minor; int16_t bpm; const char *chart; } song_t;
 
@@ -150,19 +152,41 @@ static jb_t S[3];
 
 static int pcof(int n) { n %= 12; return n < 0 ? n + 12 : n; }
 static int iabs(int x) { return x < 0 ? -x : x; }
-static int ceq(chord_t a, chord_t b) { return a.root == b.root && a.q == b.q; }
+static int ceq(chord_t a, chord_t b) { return a.root == b.root && a.q == b.q && a.x == b.x; }
 static uint32_t rnd(jb_t *e) { uint32_t x = e->rng; x ^= x << 13; x ^= x >> 17; x ^= x << 5; return e->rng = x; }
 static int irand(jb_t *e, int n) { return (int)((rnd(e) >> 8) % (uint32_t)n); }
 static int chance(jb_t *e, int permille) { return irand(e, 1000) < permille; }
 static int32_t noise(jb_t *e) { e->nz = e->nz * 1664525u + 1013904223u; return (int32_t)e->nz >> 16; }
 static int32_t mul30(int32_t g, int32_t f) { return ((g >> 15) * f) + (((g & 0x7FFF) * f) >> 15); }   /* Q30 x Q15 */
 
-static int third(int q) { return (q == Q_MIN7 || q == Q_HALFDIM || q == Q_DIM7 || q == Q_MIN6 || q == Q_MINMAJ7) ? 3 : 4; }
-static int fifth(int q) { return (q == Q_HALFDIM || q == Q_DIM7) ? 6 : 7; }
-static int seventh(int q) {
+static int thirdq(int q) { return (q == Q_MIN7 || q == Q_HALFDIM || q == Q_DIM7 || q == Q_MIN6 || q == Q_MINMAJ7) ? 3 : 4; }
+static int fifthq(int q) { return (q == Q_HALFDIM || q == Q_DIM7) ? 6 : 7; }
+static int seventhq(int q) {
     if (q == Q_MAJ7 || q == Q_MINMAJ7) return 11;
     if (q == Q_MIN6 || q == Q_MAJ6 || q == Q_DIM7) return 9;
     return 10;
+}
+static int isdom(int q) { return q == Q_DOM7 || q == Q_DOM7B9; }
+/* the chord tones as the chart colours them: sus moves the 3rd to the 4th, #5 (and altered) raises the 5th */
+static int third(chord_t c) { return (c.x & X_SUS) && thirdq(c.q) == 4 ? 5 : thirdq(c.q); }
+static int fifth(chord_t c) { return (c.x & X_S5) || ((c.x & X_ALT) && isdom(c.q)) ? 8 : fifthq(c.q); }
+static int seventh(chord_t c) { return seventhq(c.q); }
+/* one note of a voicing (an interval over the root), coloured: the 9th, 11th, 13th and 5th the chart asks for */
+static int color(chord_t c, int iv) {
+    int x = c.x, m = iv % 12, b = iv - m, d = isdom(c.q), mi = thirdq(c.q) == 3;
+    if (!x) return iv;
+    if (d && (x & X_ALT)) { if (m == 2) m = 3; else if (m == 9 || m == 7) m = 8; }
+    else {
+        if (d && (x & X_B9) && m == 2) m = 1;
+        else if (d && (x & X_S9) && m == 2) m = 3;
+        if ((x & X_S11) && (m == 7 || (d && m == 9))) m = 6;
+        else if ((x & X_B13) && d && (m == 9 || m == 7)) m = 8;
+        else if ((x & X_S5) && (m == 7 || (d && m == 9))) m = 8;
+        else if ((x & X_N9) && d && m == 9) m = 7;
+        if ((x & X_N9) && (c.q == Q_HALFDIM || c.q == Q_MIN7) && m == 0 && iv > 0) m = 2;
+    }
+    if (x & X_SUS) { if (!mi && m == 4) m = 5; else if (mi && m == 7) m = 5; }   /* sus4; on a minor chord, the 11th */
+    return b + m;
 }
 static const int8_t SCALES[Q_NUM][7] = {
     {0, 2, 4, 5, 7, 9, 11}, {0, 2, 3, 5, 7, 9, 10}, {0, 2, 4, 5, 7, 9, 10}, {0, 1, 3, 5, 6, 8, 10}, {0, 2, 3, 5, 6, 8, 9},
@@ -173,7 +197,19 @@ static const int8_t VA[Q_NUM][4] = {{4, 7, 11, 14}, {3, 7, 10, 14}, {4, 9, 10, 1
 static const int8_t VB[Q_NUM][4] = {{11, 14, 16, 19}, {10, 14, 15, 19}, {10, 14, 16, 21}, {10, 12, 15, 18}, {9, 12, 15, 18},
                                     {9, 14, 15, 19}, {9, 14, 16, 19}, {10, 13, 16, 21}, {11, 14, 15, 19}};
 
-static int in_scale(chord_t c, int n) { int iv = pcof(n - c.root); for (int i = 0; i < 7; i++) if (SCALES[c.q][i] == iv) return 1; return 0; }
+static int scale_tone(chord_t c, int i) {                                          /* the chord's scale, coloured */
+    int v = SCALES[c.q][i], x = c.x, d = isdom(c.q);
+    static const int8_t ALT[7] = {0, 1, 3, 4, 6, 8, 10};
+    if (!x) return v;
+    if (d && (x & X_ALT)) return ALT[i];
+    if (d && (x & X_B9) && v == 2) return 1;
+    if (d && (x & X_S9) && v == 2) return 3;
+    if ((x & X_S11) && v == 5) return 6;
+    if (d && (x & X_B13) && v == 9) return 8;
+    if ((x & X_S5) && v == 7) return 8;
+    return v;
+}
+static int in_scale(chord_t c, int n) { int iv = pcof(n - c.root); for (int i = 0; i < 7; i++) if (scale_tone(c, i) == iv) return 1; return 0; }
 static int scale_step(chord_t c, int from, int dir) { int n = from + dir; for (int k = 0; k < 4 && !in_scale(c, n); k++) n += dir; return n; }
 static int nearest(int pc, int ref, int lo, int hi) {
     int best = lo, bd = 999;
@@ -607,6 +643,24 @@ static uint8_t parse_q(const char *q, int n) {
     if (q[0] == '7' || q[0] == '9') return Q_DOM7;
     return Q_MAJ7;
 }
+static int has(const char *q, int n, const char *s) {
+    for (int i = 0; i < n; i++) { int k = 0; while (s[k] && i + k < n && q[i + k] == s[k]) k++; if (!s[k]) return 1; }
+    return 0;
+}
+static uint8_t parse_x(const char *q, int n) {                                     /* the colours of an iReal chord */
+    int x = 0, minor = n > 0 && (q[0] == '-' || q[0] == 'h');
+    if (has(q, n, "alt")) x |= X_ALT;
+    if (has(q, n, "b9")) x |= X_B9;
+    if (has(q, n, "#9")) x |= X_S9;
+    if ((x & (X_B9 | X_S9)) == (X_B9 | X_S9)) x |= X_ALT;
+    if (has(q, n, "#11") || (!minor && has(q, n, "b5"))) x |= X_S11;
+    if (has(q, n, "b13")) x |= X_B13;
+    if (has(q, n, "sus") || (minor && has(q, n, "11")) || (n > 1 && q[0] == '1' && q[1] == '1')) x |= X_SUS;
+    if (has(q, n, "#5") || has(q, n, "+")) x |= X_S5;
+    if (n > 0 && (q[0] == '9' || (q[0] == 'h' && has(q, n, "9")))) x |= X_N9;
+    if (x == X_B9 && q[0] == '7') x = 0;                                          /* plain 7b9: the quality says it already */
+    return (uint8_t)x;
+}
 static void load_chart(jb_t *e, const char *p, int plen) {
     static const int8_t pcs[7] = {9, 11, 0, 2, 4, 5, 7};
     static const int8_t map[5][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 1, 1}, {0, 0, 1, 2}, {0, 1, 2, 3}};
@@ -627,7 +681,7 @@ static void load_chart(jb_t *e, const char *p, int plen) {
             else if (t[0] >= 'A' && t[0] <= 'G' && n < 4) {
                 int pc = pcs[t[0] - 'A'], i = 1;
                 if (i < len && t[i] == 'b') { pc--; i++; } else if (i < len && t[i] == '#') { pc++; i++; }
-                ch[n].root = (int8_t)pcof(pc); ch[n].q = parse_q(t + i, len - i); n++;
+                ch[n].root = (int8_t)pcof(pc); ch[n].q = parse_q(t + i, len - i); ch[n].x = parse_x(t + i, len - i); n++;
             }
         }
         if (p < end && *p == '|') p++;
@@ -641,7 +695,7 @@ static void load_chart(jb_t *e, const char *p, int plen) {
         }
     }
     if (e->nbars == 0) {   /* nothing usable: one bar of C6 so the band never reads an empty chart */
-        e->nbars = 1; for (int k = 0; k < 4; k++) { e->bars[0].beat[k].root = 0; e->bars[0].beat[k].q = Q_MAJ6; }
+        e->nbars = 1; for (int k = 0; k < 4; k++) { e->bars[0].beat[k].root = 0; e->bars[0].beat[k].q = Q_MAJ6; e->bars[0].beat[k].x = 0; }
         e->bars[0].section = 0;
     }
     e->tpbar = e->nb * JB_TPB;
@@ -709,7 +763,7 @@ static int loop_hi(const jb_t *e) {
 static int looping(const jb_t *e) { return e->loop > 0 && e->loop <= e->nsec + 1; }
 static int kstep_semis(int k) { return k == KS_UP ? 1 : k == KS_DOWN ? -1 : k == KS_FOURTHS ? 5 : 0; }
 static int wrapk(int s) { s = pcof(s); return s > 6 ? s - 12 : s; }   /* -5..+6 */
-static chord_t mkc(int root, int q) { chord_t c; c.root = (int8_t)pcof(root); c.q = (uint8_t)q; return c; }
+static chord_t mkc(int root, int q) { chord_t c; c.root = (int8_t)pcof(root); c.q = (uint8_t)q; c.x = 0; return c; }
 /* the home chord: the song's key (major 6 / minor 6); a dominant first chord on the key (a blues) stays dominant */
 static chord_t tonic(const jb_t *e) {
     const char *t, *ch; int tl, key, minor, cl;
@@ -1161,13 +1215,13 @@ static int fold(int n, int lo, int hi);
 static void bass_waltz_two(jb_t *e, const chord_t *c, int lo, int hi) {   /* 3/4 ballad: 1 (held), then 3 */
     int last = e->bass_last, n0 = nearest(c[0].root, last, lo, hi), n2;
     if (!ceq(c[2], c[0])) n2 = nearest(c[2].root, n0, lo, hi);
-    else if (chance(e, 500)) n2 = nearest(pcof(c[0].root + fifth(c[0].q)), n0, lo, hi);
+    else if (chance(e, 500)) n2 = nearest(pcof(c[0].root + fifth(c[0])), n0, lo, hi);
     else { int tgt = nearest(c[3].root, n0, lo, hi); n2 = tgt + (chance(e, 600) ? -1 : 1); }
     add(e, 0, I_BASS, n0, 100, 22); add(e, 24, I_BASS, fold(n2, lo, hi), 88, 10); e->bass_last = fold(n2, lo, hi);
 }
 static void bass_two_feel(jb_t *e, const chord_t *c, int lo, int hi) {
     int last = e->bass_last, n0 = nearest(c[0].root, last, lo, hi);
-    int n2 = ceq(c[2], c[0]) ? nearest(pcof(c[0].root + fifth(c[0].q)), n0, lo, hi) : nearest(c[2].root, n0, lo, hi);
+    int n2 = ceq(c[2], c[0]) ? nearest(pcof(c[0].root + fifth(c[0])), n0, lo, hi) : nearest(c[2].root, n0, lo, hi);
     add(e, 0, I_BASS, n0, 100, 22); add(e, 24, I_BASS, n2, 92, 22); e->bass_last = n2;
 }
 static int fold(int n, int lo, int hi) { while (n < lo) n += 12; while (n > hi) n -= 12; return n; }
@@ -1190,9 +1244,9 @@ static void bass_chambers(jb_t *e, const chord_t *c) {                          
         } else {
             int tgt = nearest(c[k].root, last, lo, hi);
             if (chance(e, 500)) {
-                int ivs[3] = {third(c[b].q), fifth(c[b].q), seventh(c[b].q)};
+                int ivs[3] = {third(c[b]), fifth(c[b]), seventh(c[b])};
                 n = nearest(pcof(c[b].root + ivs[irand(e, 3)]), last, lo, hi);
-                if (n == last) n = nearest(pcof(c[b].root + fifth(c[b].q)), last + 4, lo, hi);
+                if (n == last) n = nearest(pcof(c[b].root + fifth(c[b])), last + 4, lo, hi);
             } else {
                 int dir = tgt > last ? 1 : -1; if (tgt == last) dir = last > 40 ? -1 : 1;
                 n = scale_step(c[b], last, dir);
@@ -1215,8 +1269,8 @@ static void bass_brown(jb_t *e, const chord_t *c) {                             
         else if (k == b + 1) {
             int tgt = nearest(c[k].root, last, lo, hi), r = irand(e, 100);
             n = r < 60 ? tgt - 1 : r < 85 ? tgt + 1 : tgt + 7;
-        } else if (into == 2) n = nearest(pcof(c[b].root + fifth(c[b].q)), last, lo, hi);
-        else n = nearest(pcof(c[b].root + (chance(e, 500) ? third(c[b].q) : 0)), last + (chance(e, 500) ? 5 : -5), lo, hi);
+        } else if (into == 2) n = nearest(pcof(c[b].root + fifth(c[b])), last, lo, hi);
+        else n = nearest(pcof(c[b].root + (chance(e, 500) ? third(c[b]) : 0)), last + (chance(e, 500) ? 5 : -5), lo, hi);
         n = fold(n, lo, hi);
         if (b > 0 && chance(e, 160)) add(e, b * 12 - 4, I_BASS, n, 58, 2);       /* triplet pickup into the beat */
         add(e, b * 12, I_BASS, n, b == 0 ? 112 : 98 + irand(e, 8), 11);
@@ -1231,7 +1285,7 @@ static void bass_carter(jb_t *e, const chord_t *c) {                            
         int k = b + 1; while (k < e->nb && ceq(c[k], c[b])) k++;
         int tgt = nearest(c[k].root, last, lo, hi), n;
         if (start) {
-            int iv = chance(e, 160) ? third(c[b].q) : chance(e, 100) ? fifth(c[b].q) : 0;
+            int iv = chance(e, 160) ? third(c[b]) : chance(e, 100) ? fifth(c[b]) : 0;
             n = nearest(pcof(c[b].root + iv), last + (last < 38 ? 7 : -3), lo, hi);
         } else if (k == b + 1) n = tgt + (chance(e, 500) ? 1 : -1);
         else if (chance(e, 850)) { int dir = tgt >= last ? 1 : -1; if (iabs(tgt - last) < 3) dir = -dir; n = last + dir; }   /* chromatic run */
@@ -1244,7 +1298,7 @@ static void bass_carter(jb_t *e, const chord_t *c) {                            
 }
 static int bass_tone(jb_t *e, chord_t c, int last, int lo, int hi) {             /* a melodic chord or scale tone */
     int r = irand(e, 100), n;
-    if (r < 55) { int ivs[4] = {0, third(c.q), fifth(c.q), seventh(c.q)}; n = nearest(pcof(c.root + ivs[irand(e, 4)]), last + irand(e, 9) - 4, lo, hi); }
+    if (r < 55) { int ivs[4] = {0, third(c), fifth(c), seventh(c)}; n = nearest(pcof(c.root + ivs[irand(e, 4)]), last + irand(e, 9) - 4, lo, hi); }
     else n = scale_step(c, last, chance(e, 500) ? 1 : -1);
     if (n == last) n = scale_step(c, last, last > (lo + hi) / 2 ? -2 : 2);
     return fold(n, lo, hi);
@@ -1254,7 +1308,7 @@ static void bass_lafaro(jb_t *e, const chord_t *c) {                            
     if (last < lo) last = lo + 7;
     for (int b = 0; b < e->nb; b++) {
         int start = b == 0 || !ceq(c[b], c[b - 1]), r = irand(e, 100), t = b * 12;
-        if (start && b == 0) { int n = nearest(pcof(c[b].root + (chance(e, 300) ? third(c[b].q) : 0)), last, lo, hi);
+        if (start && b == 0) { int n = nearest(pcof(c[b].root + (chance(e, 300) ? third(c[b]) : 0)), last, lo, hi);
                                add(e, t, I_BASS, n, 100, e->ballad ? 22 : 11); last = n; if (e->ballad) b++; continue; }
         if (e->ballad) { if (chance(e, 450)) { last = bass_tone(e, c[b], last, lo, hi); add(e, t + (chance(e, 500) ? 8 : 0), I_BASS, last, 84, 14); } continue; }
         if (r < 40 || start) { last = bass_tone(e, c[b], last, lo, hi); add(e, t, I_BASS, last, 92 + irand(e, 8), 11); }
@@ -1269,7 +1323,7 @@ static void bass_mingus(jb_t *e, const chord_t *c) {
     int last = e->bass_last;
     for (int b = 0; b < e->nb; b++) {
         int changed = b == 0 || !ceq(c[b], c[b - 1]);
-        int iv = changed || (e->bar & 1) == 0 ? 0 : b == 1 ? third(c[b].q) : fifth(c[b].q);
+        int iv = changed || (e->bar & 1) == 0 ? 0 : b == 1 ? third(c[b]) : fifth(c[b]);
         int n = nearest(pcof(c[b].root + iv), changed ? 33 : last, 28, 52);
         /* A short blue-note pickup resolves immediately into the chord's third. */
         if (!e->ballad && !changed && b == 1 && (e->bar & 1))
@@ -1296,7 +1350,7 @@ static void bass_samjones(jb_t *e, const chord_t *c) {                          
         int tgt = nearest(c[k].root, last, lo, hi);
         if (start) n = nearest(c[b].root, last, lo, hi);
         else if (k == b + 1) n = chance(e, 600) ? tgt + 1 : tgt - 1;              /* from above, mostly */
-        else if (into == 2) n = chance(e, 500) ? nearest(c[b].root, last + 6, lo, hi) : nearest(pcof(c[b].root + fifth(c[b].q)), last, lo, hi);
+        else if (into == 2) n = chance(e, 500) ? nearest(c[b].root, last + 6, lo, hi) : nearest(pcof(c[b].root + fifth(c[b])), last, lo, hi);
         else n = scale_step(c[b], last, tgt >= last ? 1 : -1);
         n = fold(n, lo, hi);
         add(e, b * 12, I_BASS, n, b == 0 ? 110 : 98 + irand(e, 8), 11);
@@ -1313,7 +1367,7 @@ static void bass_haden(jb_t *e, const chord_t *c) {                             
         int n;
         if (start) n = nearest(c[b].root, last, lo, hi);
         else if (k == b + 1) { int tgt = nearest(c[k].root, last, lo, hi); n = chance(e, 500) ? tgt - 1 : tgt + 2; }
-        else n = nearest(pcof(c[b].root + (chance(e, 600) ? fifth(c[b].q) : 0)), last, lo, hi);
+        else n = nearest(pcof(c[b].root + (chance(e, 600) ? fifth(c[b]) : 0)), last, lo, hi);
         n = fold(n, lo, hi);
         add(e, b * 12, I_BASS, n, b == 0 ? 102 : 92 + irand(e, 6), 11);
         last = n;
@@ -1338,7 +1392,7 @@ static void bass_page(jb_t *e, const chord_t *c) {                              
         int k = b + 1; while (k < e->nb && ceq(c[k], c[b])) k++;
         int n;
         if (k == b + 1 && into > 0) n = nearest(c[k].root, last, lo, hi) - 1;
-        else { int ivs[4] = {0, third(c[b].q), fifth(c[b].q), c[b].q == Q_DOM7 || c[b].q == Q_MAJ6 || c[b].q == Q_MIN6 ? 9 : seventh(c[b].q)};
+        else { int ivs[4] = {0, third(c[b]), fifth(c[b]), c[b].q == Q_DOM7 || c[b].q == Q_MAJ6 || c[b].q == Q_MIN6 ? 9 : seventh(c[b])};
                n = into == 0 ? nearest(c[b].root, last, lo, hi) : fold(nearest(c[b].root, last, lo, hi - 9) + ivs[into & 3], lo, hi); }
         n = fold(n, lo, hi);
         add(e, b * 12, I_BASS, n, 96 + irand(e, 4), 11);
@@ -1353,7 +1407,7 @@ static void bass_pettiford(jb_t *e, const chord_t *c) {                         
         int start = b == 0 || !ceq(c[b], c[b - 1]);
         int k = b + 1; while (k < e->nb && ceq(c[k], c[b])) k++;
         int tgt = nearest(c[k].root, last, lo, hi), n;
-        if (start) n = nearest(pcof(c[b].root + (chance(e, 250) ? third(c[b].q) : 0)), last, lo, hi);
+        if (start) n = nearest(pcof(c[b].root + (chance(e, 250) ? third(c[b]) : 0)), last, lo, hi);
         else if (k == b + 1) n = tgt + (last > tgt ? 1 : -1);
         else n = bass_tone(e, c[b], last, lo, hi);
         n = fold(n, lo, hi);
@@ -1368,10 +1422,10 @@ static void bass_bossa(jb_t *e, const chord_t *c) {
     const int lo = 28, hi = 48; int last = e->bass_last, st = e->sty[I_BASS];
     for (int h = 0; h * 24 < e->tpbar; h++) {
         chord_t ch = c[h * 2]; int same = h > 0 && ceq(ch, c[0]);
-        int n = same ? nearest(pcof(ch.root + fifth(ch.q)), last - 5, lo, hi) : nearest(ch.root, last, lo, hi);
+        int n = same ? nearest(pcof(ch.root + fifth(ch)), last - 5, lo, hi) : nearest(ch.root, last, lo, hi);
         add(e, h * 24, I_BASS, n, h ? 92 : 102, 16); last = n;
         if (st == BS_HADEN || h * 24 + 18 >= e->tpbar) continue;
-        int m = same ? nearest(ch.root, last, lo, hi) : nearest(pcof(ch.root + fifth(ch.q)), n, lo, hi);
+        int m = same ? nearest(ch.root, last, lo, hi) : nearest(pcof(ch.root + fifth(ch)), n, lo, hi);
         add(e, h * 24 + 18, I_BASS, m, 82, 5); last = m;
     }
     e->bass_last = last;
@@ -1403,7 +1457,9 @@ static void voicing_in(jb_t *e, chord_t c, int out[4], int lo, int hi) {        
         const int8_t *iv = form ? VB[c.q] : VA[c.q];
         for (int oct = 3; oct <= 6; oct++) {
             int n[4], base = c.root + 12 * oct, s = 0;
-            for (int i = 0; i < 4; i++) n[i] = base + iv[i];
+            for (int i = 0; i < 4; i++) n[i] = base + color(c, iv[i]);
+            for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++)
+                if (n[j] - n[i] == 1 && pcof(n[i] - c.root) == 3 && pcof(n[j] - c.root) == 4) n[i] -= 2;   /* #9 under the 3rd: b9 */
             if (n[0] < lo || n[0] > hi) continue;
             if (e->pv_ok) for (int i = 0; i < 4; i++) s += iabs(n[i] - e->pv[i]); else s = iabs(n[0] - (lo + hi) / 2);
             s = s * 4 + irand(e, 3);
@@ -1415,7 +1471,7 @@ static void voicing_in(jb_t *e, chord_t c, int out[4], int lo, int hi) {        
 }
 static void voicing(jb_t *e, chord_t c, int out[4]) { voicing_in(e, c, out, 46, 60); }
 static void quartal(jb_t *e, chord_t c, int out[4], int lo, int hi) {           /* stacked fourths from a chord tone */
-    int ivs[3] = {2, third(c.q), fifth(c.q)}, iv = ivs[irand(e, 3)];
+    int ivs[3] = {2, third(c), fifth(c)}, iv = ivs[irand(e, 3)];
     int ref = e->pv_ok ? e->pv[0] : (lo + hi) / 2;
     int n = nearest(pcof(c.root + iv), ref, lo, hi);
     out[0] = n;
@@ -1436,14 +1492,14 @@ static void piano_hit(jb_t *e, int tick, chord_t c, int dur, int vel) {
         if (chance(e, 400)) quartal(e, c, n, 57, 68); else voicing_in(e, c, n, 52, 64);
     } else if (st == 4) {                                                         /* Monk: open shells with a tight upper rub */
         int r = nearest(c.root, 51, 45, 56);
-        n[0] = r; n[1] = r + seventh(c.q);
-        n[2] = r + third(c.q) + 12;
+        n[0] = r; n[1] = r + seventh(c);
+        n[2] = r + third(c) + 12;
         n[3] = n[2] + 1;                                                         /* deliberate minor-second dissonance */
         for (int i = 0; i < 4; i++) e->pv[i] = n[i];
         e->pv_ok = 1;
     } else if (st == PN_BASIE) {                                                  /* Basie: a small plink up high, with the octave */
-        n[0] = nearest(pcof(c.root + third(c.q)), e->pv_ok ? e->pv[0] : 66, 62, 71);
-        n[1] = n[0] + pcof(fifth(c.q) - third(c.q)); n[2] = n[0] + pcof(seventh(c.q) - third(c.q)); n[3] = n[0] + 12;
+        n[0] = nearest(pcof(c.root + third(c)), e->pv_ok ? e->pv[0] : 66, 62, 71);
+        n[1] = n[0] + pcof(fifth(c) - third(c)); n[2] = n[0] + pcof(seventh(c) - third(c)); n[3] = n[0] + 12;
         for (int i = 0; i < 4; i++) e->pv[i] = n[i];
         e->pv_ok = 1;
     } else if (st == PN_JAMAL) {                                                  /* Jamal: block chords, higher */
@@ -1557,28 +1613,39 @@ static void gtr_freddie(jb_t *e) {                                              
         chord_t c = cur_chord(e, b);
         int r = nearest(c.root, 45, 40, 51), vel = 50 + irand(e, 8) + ((b & 1) ? 4 : 0), d = e->ballad ? 20 : 5;
         add(e, b * 12, I_GUITAR, r, vel, d);
-        add(e, b * 12, I_GUITAR, r + seventh(c.q), vel, d);
-        add(e, b * 12, I_GUITAR, r + third(c.q) + 12, vel, d);
+        add(e, b * 12, I_GUITAR, r + seventh(c), vel, d);
+        add(e, b * 12, I_GUITAR, r + third(c) + 12, vel, d);
     }
 }
-static int ninth_or_13(chord_t c) { return (c.q == Q_DOM7 || c.q == Q_MAJ6 || c.q == Q_MIN6) ? 9 : (c.q == Q_HALFDIM || c.q == Q_DIM7 || c.q == Q_DOM7B9) ? fifth(c.q) : 2; }
+static int ninth_or_13_plain(chord_t c) { return (c.q == Q_DOM7 || c.q == Q_MAJ6 || c.q == Q_MIN6) ? 9 : (c.q == Q_HALFDIM || c.q == Q_DIM7 || c.q == Q_DOM7B9) ? fifth(c) : 2; }
+static int ninth_or_13(chord_t c) {                                                /* the colour note on top */
+    int x = c.x, d = isdom(c.q);
+    if (d && (x & X_ALT)) return 3;
+    if (d && (x & X_B9)) return 1;
+    if (d && (x & X_S9)) return 3;
+    if ((x & X_S11) && (d || c.q == Q_MAJ7 || c.q == Q_MAJ6)) return 6;
+    if (d && (x & X_B13)) return 8;
+    if ((x & X_SUS) && thirdq(c.q) == 3) return 5;
+    if ((x & X_N9) && (d || c.q == Q_HALFDIM || c.q == Q_MIN7)) return 2;
+    return ninth_or_13_plain(c);
+}
 static void gtr_chord(jb_t *e, int tick, chord_t c, int style, int dur, int vel) {
     static const uint8_t GV[NPIA] = {3, 1, 2, 3, 4, 3, 3, 2, 4, 1};                 /* each guitarist's voicing family */
     int n[4], k = 3;
     style = GV[style % NPIA];
     if (style == 4) {                                                              /* Django: compact, full rhythm chords */
         int r = nearest(c.root, 46, 40, 51);
-        n[0] = r; n[1] = r + fifth(c.q); n[2] = r + seventh(c.q); n[3] = r + third(c.q) + 12; k = 4;
+        n[0] = r; n[1] = r + fifth(c); n[2] = r + seventh(c); n[3] = r + third(c) + 12; k = 4;
     } else if (style == 1) {                                                              /* Hall: 3rd, 7th, 9th up high, voice-led */
-        n[0] = nearest(pcof(c.root + third(c.q)), e->gv ? e->gv : 55, 50, 61);
-        n[1] = n[0] + pcof(seventh(c.q) - third(c.q)); n[2] = n[1] + pcof(ninth_or_13(c) - seventh(c.q));
+        n[0] = nearest(pcof(c.root + third(c)), e->gv ? e->gv : 55, 50, 61);
+        n[1] = n[0] + pcof(seventh(c) - third(c)); n[2] = n[1] + pcof(ninth_or_13(c) - seventh(c));
         e->gv = n[0];
     } else if (style == 2) {                                                       /* Wes: root, 7th, 3rd, 5th / 13th */
         int r = nearest(c.root, 47, 42, 53);
-        n[0] = r; n[1] = r + seventh(c.q); n[2] = r + third(c.q) + 12; n[3] = r + (c.q == Q_DOM7 ? 21 : fifth(c.q) + 12); k = 4;
+        n[0] = r; n[1] = r + seventh(c); n[2] = r + third(c) + 12; n[3] = r + (c.q == Q_DOM7 ? 21 : fifth(c) + 12); k = 4;
     } else {                                                                       /* Burrell: 7th, 3rd, 13th / 5th, mid range */
-        int s = nearest(pcof(c.root + seventh(c.q)), e->gv ? e->gv : 52, 46, 57);
-        n[0] = s; n[1] = s + pcof(third(c.q) - seventh(c.q)); n[2] = n[1] + pcof(ninth_or_13(c) - third(c.q));
+        int s = nearest(pcof(c.root + seventh(c)), e->gv ? e->gv : 52, 46, 57);
+        n[0] = s; n[1] = s + pcof(third(c) - seventh(c)); n[2] = n[1] + pcof(ninth_or_13(c) - third(c));
         e->gv = s;
     }
     for (int i = 0; i < k; i++) add(e, tick, I_GUITAR, n[i], vel + irand(e, 6), dur);
@@ -1588,14 +1655,14 @@ static void gtr_gilberto(jb_t *e) {                                             
     int bal = e->ballad, end = e->tpbar;
     for (int h = 0; h * 24 < end; h++) {
         chord_t c = cur_chord(e, h * 2);
-        int r = (h && ceq(c, cur_chord(e, 0))) ? nearest(pcof(c.root + fifth(c.q)), 40, 36, 47) : nearest(c.root, 42, 38, 49);
+        int r = (h && ceq(c, cur_chord(e, 0))) ? nearest(pcof(c.root + fifth(c)), 40, 36, 47) : nearest(c.root, 42, 38, 49);
         add(e, h * 24, I_GUITAR, r, bal ? 52 : 60, 10);
     }
     const uint8_t *cl = CLAVE[e->bar & 1];
     for (int i = 0; i < 3; i++) {
         int t = cl[i]; if (t >= end) continue;
         chord_t c = cur_chord(e, t / 12);
-        int s = nearest(pcof(c.root + seventh(c.q)), e->gv ? e->gv : 55, 51, 61), a = s + pcof(third(c.q) - seventh(c.q)), b = a + pcof(ninth_or_13(c) - third(c.q));
+        int s = nearest(pcof(c.root + seventh(c)), e->gv ? e->gv : 55, 51, 61), a = s + pcof(third(c) - seventh(c)), b = a + pcof(ninth_or_13(c) - third(c));
         e->gv = s;
         add(e, t, I_GUITAR, s, (bal ? 38 : 46) + irand(e, 6), bal ? 8 : 5);
         add(e, t, I_GUITAR, a, (bal ? 38 : 46) + irand(e, 6), bal ? 8 : 5);
@@ -1606,7 +1673,7 @@ static void gtr_grant(jb_t *e) {                                                
     int ant = e->tpbar - 4;
     if ((e->bar & 3) == 3) {
         chord_t c = cur_chord(e, 0);
-        int n = nearest(pcof(c.root + fifth(c.q)), 64, 60, 70);
+        int n = nearest(pcof(c.root + fifth(c)), 64, 60, 70);
         static const uint8_t rt[5] = {0, 8, 12, 20, 24};
         for (int i = 0; i < 5; i++) if (rt[i] < e->tpbar) add(e, rt[i], I_GUITAR, n, 62 + ((i & 1) ? 6 : 0), 3);
         gtr_chord(e, ant, next_chord(e), GT_GRANT, 4, 60);
@@ -1626,7 +1693,7 @@ static void gtr_kessel(jb_t *e) {                                               
     gtr_chord(e, 20, cur_chord(e, 1), GT_KESSEL, 4, 56 + irand(e, 6));
     if (!ceq(c0, c2)) gtr_chord(e, 24, c2, GT_KESSEL, 4, 58);
     else if (chance(e, 450)) {
-        int n = nearest(pcof(c0.root + third(c0.q)), 64, 60, 70);
+        int n = nearest(pcof(c0.root + third(c0)), 64, 60, 70);
         for (int t = e->tpbar - 16; t < e->tpbar - 4; t += 4) { add(e, t, I_GUITAR, n, 56, 3); n = scale_step(c0, n, 1); }
     }
 }
@@ -1635,7 +1702,7 @@ static void gtr_christian(jb_t *e) {                                            
     for (int b = 0; b < (riff ? 2 : e->nb); b++) gtr_chord(e, b * 12, cur_chord(e, b), GT_CHRISTIAN, 4, 50 + ((b & 1) ? 10 : 0) + irand(e, 6));
     if (!riff) return;
     chord_t c = cur_chord(e, 2);
-    int r = nearest(c.root, 57, 52, 63), iv[5] = {0, third(c.q), fifth(c.q), c.q == Q_DOM7 || c.q == Q_MAJ6 ? 9 : seventh(c.q), 12};
+    int r = nearest(c.root, 57, 52, 63), iv[5] = {0, third(c), fifth(c), c.q == Q_DOM7 || c.q == Q_MAJ6 ? 9 : seventh(c), 12};
     for (int i = 0; i < 5; i++) add(e, 24 + i * 4 + (i ? 0 : 0), I_GUITAR, r + iv[i], 62 + i * 2, 3);
 }
 static void gen_guitar(jb_t *e) {
@@ -1662,7 +1729,7 @@ static void gen_guitar(jb_t *e) {
         if (!e->ballad && (e->bar & 3) == 3) {
             chord_t c = cur_chord(e, e->nb - 1);
             int target = nearest(next_chord(e).root, 59, 52, 67);
-            int n = nearest(pcof(c.root + fifth(c.q)), target, 52, 67);
+            int n = nearest(pcof(c.root + fifth(c)), target, 52, 67);
             add(e, e->tpbar - 8, I_GUITAR, n, 64, 3);
             add(e, e->tpbar - 4, I_GUITAR, target - 1, 58, 3);
         }
@@ -1694,7 +1761,7 @@ static void gen_guitar(jb_t *e) {
         if (oct) {                                                                 /* descending octave line on beats 3 and 4 */
             static const uint8_t ot4[4] = {24, 32, 36, 44}, ot3[4] = {12, 20, 24, 32};
             const uint8_t *ot = e->nb == 3 ? ot3 : ot4;
-            int n = nearest(pcof(c0.root + fifth(c0.q)), 60, 55, 66);
+            int n = nearest(pcof(c0.root + fifth(c0)), 60, 55, 66);
             for (int i = 0; i < 4; i++) { add(e, ot[i], I_GUITAR, n, 70, i == 3 ? 6 : 3); add(e, ot[i], I_GUITAR, n + 12, 64, i == 3 ? 6 : 3); n = scale_step(c0, n, -1); }
         }
     } else {                                                                       /* Burrell: Charleston, slide into beat 3 */
@@ -1702,7 +1769,7 @@ static void gen_guitar(jb_t *e) {
         gtr_chord(e, 20, cur_chord(e, 1), 3, 3, 54 + irand(e, 8));
         if (two || chance(e, 450)) {
             chord_t c = two ? c2 : c0;
-            if (chance(e, 600)) { int s = nearest(pcof(c.root + third(c.q)), 55, 50, 61); add(e, 23, I_GUITAR, s - 1, 44, 1); }   /* slide up a half step */
+            if (chance(e, 600)) { int s = nearest(pcof(c.root + third(c)), 55, 50, 61); add(e, 23, I_GUITAR, s - 1, 44, 1); }   /* slide up a half step */
             gtr_chord(e, 24, c, 3, 4, 60 + irand(e, 6));
         }
     }

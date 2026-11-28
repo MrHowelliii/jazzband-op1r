@@ -150,6 +150,37 @@ X.jbw_lead_mask(1); X.jbw_trade(4); X.jbw_form(3, 0, 0, 0);
 }
 X.jbw_trade(0); X.jbw_lead_mask(0xFFFFFFFF); X.jbw_feel(0); for (let i = 0; i < 4; i++) X.jbw_level(i, 26000);
 X.jbw_stop(); X.jbw_human(0);
+// chord colours (root | colours' low nibble << 4, quality | high nibble << 4): the piano and guitar play the tensions
+{ const XB9 = 1, XS9 = 2, XS11 = 4, XB13 = 8, XSUS = 16, XALT = 128;
+  const comp = (q, x) => {
+    X.jbw_stop(); for (let i = 0; i < 300; i++) X.jbw_render();
+    for (let b = 0; b < 8; b++) { for (let k = 0; k < 4; k++) { mem()[bars + 9 * b + 2 * k] = 0 | ((x & 15) << 4); mem()[bars + 9 * b + 2 * k + 1] = q | (x & 0xF0); } mem()[bars + 9 * b + 8] = b ? 0 : 65; }
+    X.jbw_load(8, 4, 160, 0); X.jbw_lead_set(0, 0);
+    X.jbw_midi_route((1 << 2) | (1 << 3), 0); X.jbw_play(-1);
+    const pcs = new Map();
+    for (let i = 0; i < Math.floor(sr * 9 / 128); i++) {
+      X.jbw_render(); const n = X.jbw_midi_n(), p = X.jbw_midi_buf(), d = new DataView(X.memory.buffer);
+      for (let k = 0; k < n; k++) { const o = p + 12 * k; if (!d.getUint8(o + 3) && d.getUint8(o + 2)) { const pc = d.getUint8(o + 1) % 12; pcs.set(pc, (pcs.get(pc) || 0) + 1); } }
+    }
+    X.jbw_midi_route(0, 0); X.jbw_stop();
+    return pcs;
+  };
+  const has = (m, pc) => (m.get(pc) || 0) > 0, names = (m) => [...m.keys()].sort((a, b) => a - b).join(' ');
+  const c7 = comp(2, 0);
+  check(has(c7, 4) && has(c7, 10) && !has(c7, 1) && !has(c7, 3) && !has(c7, 8), `C7: 3rd and 7th, natural tensions (${names(c7)})`);
+  const alt = comp(2, XALT);
+  check(has(alt, 4) && has(alt, 10) && (has(alt, 3) || has(alt, 1)) && has(alt, 8) && !has(alt, 9) && !has(alt, 2), `C7alt: b9/#9 and b13, no natural 9 or 13 (${names(alt)})`);
+  const sus = comp(2, XSUS);
+  check(has(sus, 5) && !has(sus, 4), `C7sus: the 4th, no 3rd (${names(sus)})`);
+  const s11 = comp(0, XS11);
+  check(has(s11, 6) && has(s11, 11) && !has(s11, 5), `Cmaj7(#11): F# over the maj7 (${names(s11)})`);
+  const s9 = comp(2, XS9);
+  check(has(s9, 3) && !has(s9, 2), `C7(#9): the #9 (${names(s9)})`);
+  const b13 = comp(2, XB13);
+  check(has(b13, 8) && !has(b13, 9), `C7(b13): Ab, not A (${names(b13)})`);
+  const m11 = comp(1, XSUS);
+  check(has(m11, 5) && has(m11, 3), `Cm11: the 11th over the minor 3rd (${names(m11)})`);
+}
 // write a demo
 const wav = (Lc, Rc, file) => {
   const n = Lc.length, b = Buffer.alloc(44 + n * 4);
