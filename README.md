@@ -22,6 +22,13 @@ player plays the sound packs (a stand-in synth only if a pack is missing, shown 
 (a nylon-string guitar that only João Gilberto plays, 0.15 MB), then open **Make room on your OP-1**: the update needs
 about 0.35 MB more plugin memory.
 
+## Melodies from Jazzbook (next)
+
+**Add songs → Jazzbook lead sheets** (or drop a jazzbook `leads/*.json`) brings in lead sheets with their melody (♪).
+Send them to the OP-1 like any song: on the PLAY screen, blue press to **MELODY** shows it on a staff that scrolls as
+the band plays, and the band plays the head. A songbook with melodies is bigger: over 64 KB it goes over USB only.
+Details: `jazzband-op1r/README.md`.
+
 ## Plugin navigation (next): five screens, a Shift tap between them
 
 On the OP-1, **tap Shift** for the next screen: **PLAY** (chords; blue = move through the song, push for chord names /

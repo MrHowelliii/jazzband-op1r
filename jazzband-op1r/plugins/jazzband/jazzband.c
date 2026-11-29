@@ -22,6 +22,12 @@
  * Copyright (C) 2026 Brandon. GPL-3.0-or-later with the OP-1 firmware permission (see LICENSE and NOTICE). */
 #include "op1_plugin.h"
 #include "jb_tables.h"
+#if !defined(JB_LEAD) && !defined(JB_NO_LEAD)
+#define JB_LEAD 1                      /* the melody (jb_lead.c): songbook lines with one (field 7) play and show it */
+#endif
+#if defined(JB_LEAD) && !defined(JB_WEB)
+#define JB_MEL 1                       /* the melody comes from the songbook (the web page gives its own with jl_set) */
+#endif
 
 /* ------------------------------------------------------------------ data */
 
@@ -134,7 +140,9 @@ typedef struct {
     /* 1.6: a Shift tap steps through the screens; MIX and BAND are screens of their own */
     int sh_blocks, sh_moved; int16_t sh_w[4]; /* Shift: blocks held (-1 up), a knob turned while held, the words then */
     int s_mixshow;                             /* the screen: Shift held long enough (or turning): the mixer overlay */
-    int mrow, brow, imute;                     /* MIX: its row; BAND: its row; instruments muted on MIX (bit i) */
+    int mrow, brow, imute;                     /* MIX: its row; BAND: its row; parts muted on MIX (bit i; 4: melody) */
+    int lmode, lsound, loct, lpct;             /* the melody: 0 head in and out / 1 every chorus; HORN VIBES PIANO GUITAR;
+                                                * octave -1..1; level in % (MIX) */
 } jb_t;
 enum { BK_CHART, BK_TAG, BK_FINAL, BK_HOLD, BK_END, BK_INTRO };
 enum { IN_COUNT, IN_LAST4, IN_TURN, IN_N };        /* intro: the count-in, the last 4 bars, I-VI-II-V twice */
@@ -147,6 +155,7 @@ static songset_t SS[130];
 enum { SCR_PLAY, SCR_MIX, SCR_BAND, SCR_SONGS, SCR_SETTINGS, SCR_N };   /* the order a Shift tap steps through */
 /* PLAY: how the chart reads; a blue press steps through them (MELODY only when the song has a melody) */
 enum { CV_NAMES, CV_NUMBERS, CV_MELODY, CV_N };
+#define MIX_ROWS 5                                      /* drums, bass, piano, guitar, the melody */
 #define BLUE_NAV_N  64                          /* blue is a plain knob: 64 positions over its travel, one bar each on
                                                  * PLAY, read relative to where it was (a saved position moves nothing) */
 #define SH_TAP_BLOCKS  172                      /* a Shift tap: released within 0.25 s, no knob turned; held longer (or
@@ -455,7 +464,8 @@ static int32_t pk_next(voice_t *v) {
 #define JBS_MAGIC0 0x534A424Au
 #define JBS_MAGIC1 0x31474E4Fu
 static const uint8_t JBS_PRESS[4] = { 0xCA, 0xC2, 0xD3, 0xC7 };   /* signature inside op1_fx_t (jbsongs.h) */
-typedef struct { op1_fx_t fx; uint32_t magic[2]; uint32_t len, sum, count; char text[BOOK_MAX]; } jbsongs_t;
+#define JBS_MAX 98304                  /* jbsongs.h: the USB songbook's text (96 KB: charts and melodies) */
+typedef struct { op1_fx_t fx; uint32_t magic[2]; uint32_t len, sum, count; char text[JBS_MAX]; } jbsongs_t;
 enum { BOOK_BUILTIN, BOOK_SLOT, BOOK_USB };
 static struct {
     const uint8_t *sb; uint32_t hash; jstream_t s; uint32_t want, got, c;
@@ -535,7 +545,7 @@ static int usb_scan(void) {
     if (B.usb_state == 3) return 0;
     if (B.usb_state == 0) {
         const jbsongs_t *b = usb_find();
-        if (!b || b->len == 0 || b->len > BOOK_MAX) { B.usb_state = 3; return 0; }
+        if (!b || b->len == 0 || b->len > JBS_MAX) { B.usb_state = 3; return 0; }
         B.usb = b; B.usb_pos = 0; B.usb_c = 2166136261u; B.usb_state = 1;
         return 1;
     }
@@ -719,6 +729,11 @@ static void save_song(jb_t *e) {                         /* the song's own setti
     x->choruses = (uint8_t)e->choruses; x->intro = (uint8_t)e->intro; x->turn = (uint8_t)e->turn; x->endtype = (uint8_t)e->endtype;
     x->ballad = (uint8_t)e->ballad; x->bossa = (uint8_t)e->bossa; x->key = (int8_t)e->key_off;
 }
+#ifdef JB_MEL
+static void mel_load(jb_t *e);
+static void mel_swing(jb_t *e);
+static void lead_apply(jb_t *e);
+#endif
 static void load_song(jb_t *e, int idx) {
     const char *t, *c; int tl, key, minor, cl;
     if (idx >= nsongs()) idx = 0;
@@ -750,6 +765,9 @@ static void load_song(jb_t *e, int idx) {
     e->loaded = 1;
     if (e->bar >= e->nbars || e->bar < 0) e->bar = 0;
     form_reset(e);
+#ifdef JB_MEL
+    mel_load(e);
+#endif
 }
 static chord_t chord_at(const jb_t *e, int bar, int beat) {   /* the chart as written, in the blue key */
     chord_t c = e->bars[bar].beat[beat]; c.root = (int8_t)pcof(c.root + e->transpose); return c;
@@ -2065,7 +2083,106 @@ done:
 }
 
 #ifdef JB_LEAD
-#include "jb_lead.c"                                    /* the melody (web build now; the OP-1 with songbook melodies) */
+#include "jb_lead.c"                                    /* the melody: the web page's, or the OP-1 songbook's (below) */
+#endif
+
+#ifdef JB_MEL
+/* ---- the songbook melody: field 7 of a song line, written by the companion from a Jazzbook lead sheet.
+ * Characters are base64url digits (A-Z a-z 0-9 - _ = 0..63). Times are in 12ths of a quarter note, as written (no
+ * swing), from the downbeat of bar 1 of the chart (which is the form unrolled, like the chord chart).
+ *   first: a varint, the pickup length (the melody starts that long before bar 1)
+ *   each note: a char g: 0..62 = MEL_PAIR[g] = {rest before it, its length}; 63 = two varints follow (rest, length)
+ *              a char p: 0..62 = the pitch's step from the last note, zigzag (0, -1, +1, -2 ...); 63 = one char, the
+ *              MIDI note - 32. The first note's step is from middle C (60).
+ *   varint: 5 bits a digit, low first; bit 5 set = another digit follows. */
+#define MEL_MAX 640                                      /* notes a song (the longest Jazzbook head: 358) */
+#define MEL_PICK 32
+typedef struct { int32_t a; uint16_t d; uint8_t p, pad; } mel_t;   /* start (12ths from bar 1; < 0: the pickup), length */
+static mel_t MELW[MEL_MAX]; static volatile int melw_n;   /* the melody as written: the staff reads it */
+static jl_note_t MELJ[MEL_MAX], MELP[MEL_PICK];          /* as played (swung, 48ths in the bar): jb_lead.c reads them */
+static const uint8_t MEL_PAIR[63][2] = {
+    {0, 6}, {0, 12}, {0, 24}, {0, 8}, {0, 18}, {0, 36}, {0, 48}, {0, 3}, {0, 9}, {0, 4}, {0, 30}, {6, 6}, {12, 12},
+    {0, 54}, {0, 60}, {0, 42}, {12, 6}, {0, 2}, {0, 72}, {6, 12}, {6, 18}, {18, 6}, {0, 16}, {9, 3}, {12, 24}, {0, 84},
+    {0, 96}, {24, 12}, {0, 78}, {24, 6}, {0, 1}, {18, 12}, {12, 18}, {12, 9}, {0, 15}, {0, 66}, {0, 28}, {36, 12},
+    {30, 6}, {18, 18}, {0, 32}, {0, 90}, {0, 21}, {0, 33}, {36, 6}, {0, 10}, {24, 36}, {12, 8}, {42, 6}, {6, 24},
+    {24, 18}, {0, 14}, {48, 12}, {8, 8}, {0, 27}, {48, 6}, {0, 22}, {12, 48}, {24, 24}, {4, 4}, {48, 24}, {24, 8}, {0, 13}};
+static const uint8_t LEAD_SOUND[4] = {0, 3, 1, 2};       /* SETTINGS MELODY SOUND: horn, vibes, piano, guitar (jb_lead.c) */
+static int mel_digit(char c) {
+    return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
+         : c == '-' ? 62 : c == '_' ? 63 : -1;
+}
+static int mel_vint(const char **p, const char *end) {
+    int v = 0;
+    for (int sh = 0; sh <= 20; sh += 5) {
+        if (*p >= end) return -1;
+        int c = mel_digit(*(*p)++);
+        if (c < 0) return -1;
+        v |= (c & 31) << sh;
+        if (!(c & 32)) return v;
+    }
+    return -1;
+}
+/* written -> played: swing on the 8ths (none in the bossa), the jazzbook accents; then hand it to jb_lead.c */
+static int mel_sw(int x, int mid) {                      /* x: 48ths from a bar line; mid: where the second 8th falls.
+                                                          * Only the 8th / 16th grid swings: triplets stay as written */
+    int beat = x / 48, f = x - beat * 48;
+    if (f % 6) return x;
+    return beat * 48 + (f <= 24 ? f * mid / 24 : mid + (f - 24) * (48 - mid) / 24);
+}
+static void mel_swing(jb_t *e) {
+    if (e != &S[OP1_FX_MASTER]) return;
+    int bpm = e->bpm ? e->bpm : 140, mid = e->bossa ? 24 : bpm > 220 ? 29 : bpm < 90 ? 30 : 32;
+    int barU = e->nb * 12, n = 0, np = 0, nw = melw_n;
+    for (int i = 0; i < nw; i++) {
+        const mel_t *m = &MELW[i];
+        int32_t a = m->a;
+        int pos = (int)(a < 0 ? a + barU : a % barU), bar = a < 0 ? -1 : (int)(a / barU);   /* 12ths into its bar */
+        if (bar >= e->nbars) break;
+        int t = mel_sw(pos * 4, mid), end = mel_sw((pos + m->d) * 4, mid), d = end - t < 4 ? 4 : end - t;
+        int on = pos % 12 == 0, strong = pos % 24 == 0, v = 84 + (strong ? 10 : on ? 5 : -4) + (m->d >= 24 ? 4 : 0);
+        jl_note_t *o;
+        if (bar < 0) { if (np >= MEL_PICK || pos < 0) continue; o = &MELP[np++]; o->bar = 0; }
+        else { o = &MELJ[n++]; o->bar = (uint16_t)bar; }
+        o->t = (uint16_t)t; o->d = (uint16_t)(d > 65535 ? 65535 : d); o->p = m->p; o->v = (uint8_t)(v > 120 ? 120 : v);
+    }
+    jl_set(MELJ, n, MELP, np);
+}
+static void lead_apply(jb_t *e) {                       /* the MELODY settings and the MIX row -> jb_lead.c */
+    if (e != &S[OP1_FX_MASTER]) return;
+    int last = e->choruses > 32 ? 32 : e->choruses;
+    JL.mask = e->lmode ? 0xFFFFFFFFu : 1u | (last > 1 ? 1u << (last - 1) : 0u);   /* head in (and out, with a chorus count) */
+    jl_sound(LEAD_SOUND[e->lsound & 3], (e->imute >> 4) & 1 ? 0 : e->lpct * 260, e->loct);
+}
+static void mel_load(jb_t *e) {                         /* the song loaded: its melody, if its line has one */
+    if (e != &S[OP1_FX_MASTER]) return;
+    int n = 0;
+    if (B.ok && e->song >= 0 && e->song < B.n) {
+        const char *p = B.bt + B.line[e->song], *end = line_end(p), *f;
+        int len = field(p, end, 7, &f);
+        if (len > 0 && f - 1 >= p && f[-1] == ';') {
+            const char *q = f, *qe = f + len;
+            int pk = mel_vint(&q, qe), pp = 60;
+            int32_t pe = -pk;
+            while (pk >= 0 && q < qe && n < MEL_MAX) {
+                int g = mel_digit(*q++), rest, len2;
+                if (g < 0) break;
+                if (g < 63) { rest = MEL_PAIR[g][0]; len2 = MEL_PAIR[g][1]; }
+                else { rest = mel_vint(&q, qe); len2 = mel_vint(&q, qe); if (rest < 0 || len2 < 0) break; }
+                if (q >= qe) break;
+                int c = mel_digit(*q++), pitch;
+                if (c < 0) break;
+                if (c < 63) pitch = pp + ((c & 1) ? -((c + 1) >> 1) : c >> 1);
+                else { if (q >= qe) break; int a = mel_digit(*q++); if (a < 0) break; pitch = a + 32; }
+                if (pitch < 0 || pitch > 127 || len2 <= 0) break;
+                MELW[n].a = pe + rest; MELW[n].d = (uint16_t)(len2 > 65535 ? 65535 : len2); MELW[n].p = (uint8_t)pitch; MELW[n].pad = 0;
+                pe = MELW[n].a + len2; pp = pitch; n++;
+            }
+        }
+    }
+    melw_n = n;
+    mel_swing(e);
+    lead_apply(e);
+}
 #endif
 
 /* ------------------------------------------------------------- transport */
@@ -2172,6 +2289,7 @@ static void jb_init(int pos) {
     e->sview = 0; e->srow = 0; e->sedit = 0; e->green_prev = -1; e->mute_inv = 0;
     e->screen = SCR_PLAY; e->cview = CV_NAMES; e->bm = 0; e->bm_row = 0; e->scat = -1;
     e->sh_blocks = -1; e->sh_moved = 0; e->s_mixshow = 0; e->mrow = 0; e->brow = 0; e->imute = 0;
+    e->lmode = 0; e->lsound = 0; e->loct = 0; e->lpct = 100;
     e->red_prev = -1; e->rprev = -1; e->bidx_prev = -1; e->key_pend = 0; e->key_tgt = 0; e->kmsg = 0;
     e->loaded = 0; e->band_init = 0; e->ballad = 0; e->bossa = 0; e->ppat = 0;
     load_song(e, 0);
@@ -2251,14 +2369,15 @@ static void songs_press(jb_t *e, int playing) {
 }
 
 /* ---- SETUP: categories, then rows. White turns pick a row, red turns change its value, white press opens / acts. */
-enum { SC_PRACTICE, SC_ARRANGE, SC_SONG, SC_N };          /* SETTINGS (1.6: BAND is a screen of its own) */
+enum { SC_PRACTICE, SC_ARRANGE, SC_MELODY, SC_SONG, SC_N };   /* SETTINGS (1.6: BAND is a screen of its own) */
 enum { R_BACK, R_LOOP, R_FROM, R_TO, R_KSTEP, R_CHORUS, R_FEEL, R_INTRO, R_TURN, R_END,
-       R_DPLAY, R_BPLAY, R_PPLAY, R_GPLAY, R_RKEY, R_RTEMPO, R_N };
+       R_DPLAY, R_BPLAY, R_PPLAY, R_GPLAY, R_RKEY, R_RTEMPO, R_LPLAY, R_LSOUND, R_LOCT, R_N };
 static const uint8_t SC_ROWS[SC_N][9] = {
     {R_BACK, R_LOOP, R_FROM, R_TO, R_KSTEP, R_CHORUS},
     {R_BACK, R_FEEL, R_INTRO, R_TURN, R_END},
+    {R_BACK, R_LPLAY, R_LSOUND, R_LOCT},
     {R_BACK, R_RKEY, R_RTEMPO}};
-static const uint8_t SC_NROWS[SC_N] = {6, 5, 3};
+static const uint8_t SC_NROWS[SC_N] = {6, 5, 4, 3};
 static int setup_rows(int c) { return c >= 0 && c < SC_N ? SC_NROWS[c] : 1; }
 static int setup_row(int c, int row) { return c >= 0 && c < SC_N && row >= 0 && row < SC_NROWS[c] ? SC_ROWS[c][row] : R_BACK; }
 static int wrapn(int v, int n) { return ((v % n) + n) % n; }
@@ -2268,7 +2387,8 @@ static void open_screen(jb_t *e, int to, int playing) {  /* from a Shift tap */
     if (to == SCR_SONGS) browser_open(e, playing);       /* playing in a set: on its next song */
     if (to == SCR_SETTINGS) { e->scat = -1; e->srow = 0; }
 }
-static int setup_turn(jb_t *e, int r, int d) {           /* red turn on a row; returns 1 when the form changed */
+static int setup_turn(jb_t *e, int r, int d);
+static int setup_turn_do(jb_t *e, int r, int d) {        /* red turn on a row; returns 1 when the form changed */
     if (r == R_LOOP || r == R_FROM || r == R_TO || r == R_KSTEP) e->pass = 0;   /* a new loop counts from 1 */
     switch (r) {
     case R_LOOP:   e->loop = wrapn(e->loop + d, e->nsec + 2); if (!looping(e)) e->shift = 0; return 1;
@@ -2283,8 +2403,19 @@ static int setup_turn(jb_t *e, int r, int d) {           /* red turn on a row; r
     case R_DPLAY: case R_BPLAY: case R_PPLAY: case R_GPLAY: {
         int i = r - R_DPLAY; e->sty[i] = (uint8_t)wrapn(e->sty[i] + d, NPLAY[i]); return 0;
     }
+    case R_LPLAY:  e->lmode ^= d & 1; return 0;
+    case R_LSOUND: e->lsound = wrapn(e->lsound + d, 4); return 0;
+    case R_LOCT:   e->loct = clampi(e->loct + d, -1, 1); return 0;
     }
     return 0;
+}
+static int setup_turn(jb_t *e, int r, int d) {
+    int f = setup_turn_do(e, r, d);
+#ifdef JB_MEL
+    if (r == R_FEEL) mel_swing(e);                       /* straight 8ths in the bossa */
+    lead_apply(e);                                       /* choruses (the head out), the MELODY rows */
+#endif
+    return f;
 }
 static int setup_act(jb_t *e, int r) {                  /* white press on an action row */
     if (r == R_RKEY) {                                   /* back to the written key: at once stopped, next bar playing */
@@ -2416,9 +2547,14 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
         int n = songs_rows(e);
         if (wd) e->row = ((e->row + wd) % n + n) % n;
         if (wpress) songs_press(e, playing);
-    } else if (e->screen == SCR_MIX) {                   /* white picks an instrument, its press mutes / unmutes it */
-        if (wd) e->mrow = wrapn(e->mrow + wd, 4);
+    } else if (e->screen == SCR_MIX) {                   /* white picks a part, its press mutes / unmutes it; MELODY: red
+                                                          * turns its level (the band's levels are Shift + turn) */
+        if (wd) e->mrow = wrapn(e->mrow + wd, MIX_ROWS);
         if (wpress) e->imute ^= 1 << e->mrow;
+        if (rd && e->mrow == 4) e->lpct = clampi(e->lpct + rd * 5, 0, 125);
+#ifdef JB_MEL
+        if (wpress || rd) lead_apply(e);
+#endif
     } else if (e->screen == SCR_BAND) {                  /* white picks the instrument, red its player */
         if (wd) e->brow = wrapn(e->brow + wd, 4);
         if (rd && setup_turn(e, R_DPLAY + e->brow, rd)) replan = 1;
@@ -2636,26 +2772,27 @@ static void vol_text(char *p, const jb_t *e) {
 /* Shift held: the mixer (Shift + blue / green / white / red = drums / bass / piano / guitar level) */
 /* the mixer: the overlay while Shift is held (any screen), and the MIX screen (white picks a part, its press mutes it) */
 static void draw_mix(void *r, const jb_t *e, int screen) {
-    static const char *const LN[4] = {"DRUMS", "BASS", "PIANO", "GUITAR"};
+    static const char *const LN[5] = {"DRUMS", "BASS", "PIANO", "GUITAR", "MELODY"};
     char buf[24], *p;
     jb_text(r, OP1_Q10(12), OP1_Q10(8), 1229, screen ? "MIX" : "BAND MIX", 1229, C_WHITE);
     jb_text(r, OP1_Q10(12), OP1_Q10(22), OP1_Q10(1), screen ? "SHIFT + TURN: LEVELS   PUSH WHITE: MUTE" : "SHIFT + TURN: LEVELS   RELEASE: BACK",
             OP1_Q10(1), C_GREY);
     if (screen) rtext(r, OP1_Q10(308), OP1_Q10(9), 1024, "ALL SONGS - SESSION", C_GREY);
-    for (int i = 0; i < 4; i++) {
-        int32_t y = OP1_Q10(34 + i * 26), pct = (e->lvl[i] * 100 + 16384) >> 15;
+    int rows = screen ? MIX_ROWS : 4;                    /* the melody row: on the MIX screen (red sets its level) */
+    for (int i = 0; i < rows; i++) {
+        int32_t y = OP1_Q10(34 + i * (rows > 4 ? 19 : 26)), pct = i < 4 ? (e->lvl[i] * 100 + 16384) >> 15 : e->lpct;
         int muted = (e->imute >> i) & 1, sel = screen && i == e->mrow;
         if (sel) arrow(r, OP1_Q10(6), y + OP1_Q10(2), C_WHITE);
-        jb_text(r, OP1_Q10(screen ? 24 : 16), y, OP1_Q10(2), LN[i], OP1_Q10(2), muted ? C_GREY : KNOBC[i]);
+        jb_text(r, OP1_Q10(screen ? 24 : 16), y, OP1_Q10(2), LN[i], OP1_Q10(2), muted ? C_GREY : i < 4 ? KNOBC[i] : C_WHITE);
         int32_t x0 = OP1_Q10(110), x1 = x0 + (OP1_Q10(150) * (pct > 125 ? 125 : pct)) / 125;
         sq_line(r, x0, y + OP1_Q10(6), OP1_Q10(260), y + OP1_Q10(6), OP1_Q10(1), C_GREY);
-        if (x1 > x0) sq_line(r, x0, y + OP1_Q10(6), x1, y + OP1_Q10(6), OP1_Q10(5), KNOBC[i]);
+        if (x1 > x0) sq_line(r, x0, y + OP1_Q10(6), x1, y + OP1_Q10(6), OP1_Q10(5), i < 4 ? KNOBC[i] : C_WHITE);
         p = buf; if (muted) p = sq_cat(p, "MUTED"); else if (!pct) p = sq_cat(p, "MUTE"); else { p = sq_num(p, (uint32_t)pct, 1); p = sq_cat(p, "%"); }
         jb_text(r, OP1_Q10(266), y, OP1_Q10(1), buf, OP1_Q10(1), pct ? C_WHITE : C_RED);
     }
     if (!screen) return;
     char vb[16]; vol_text(vb, e);
-    const char *top[4] = {"", vb, "PART", ""}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
+    const char *top[4] = {"", vb, "PART", e->mrow == 4 ? "LEVEL" : ""}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
                          (e->imute >> e->mrow) & 1 ? "PUSH:UNMUTE" : "PUSH:MUTE PART", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }
@@ -2730,11 +2867,11 @@ static void draw_songs(void *r, const jb_t *e) {
 }
 
 /* SETUP: categories, then rows (BACK first). White picks a row, red turns its value, white press opens or acts. */
-static const char *const SC_NAME[SC_N] = {"PRACTICE", "ARRANGEMENT", "SONG"};
+static const char *const SC_NAME[SC_N] = {"PRACTICE", "ARRANGEMENT", "MELODY", "SONG"};
 static const char *const SC_HINT[SC_N] = {"LOOP - BARS - KEY CYCLE - CHORUSES", "FEEL - INTRO - TURNAROUND - ENDING",
-                                          "RESET KEY AND TEMPO"};
+                                          "WHEN IT PLAYS - SOUND - OCTAVE", "RESET KEY AND TEMPO"};
 static const char *const R_NAME[R_N] = {"BACK", "LOOP", "LOOP FROM", "LOOP TO", "KEY CYCLE", "CHORUSES", "FEEL", "INTRO",
-    "TURNAROUND", "ENDING", "DRUMS", "BASS", "PIANO", "GUITAR", "RESET KEY", "RESET TEMPO"};
+    "TURNAROUND", "ENDING", "DRUMS", "BASS", "PIANO", "GUITAR", "RESET KEY", "RESET TEMPO", "PLAYS", "SOUND", "OCTAVE"};
 static void bar_range(char *p, int a, int b) { p = sq_num(p, (uint32_t)(a + 1), 1); p = sq_cat(p, "-"); sq_num(p, (uint32_t)(b + 1), 1); }
 static void setup_value(const jb_t *e, int r, char *buf, const uint8_t **col, const char **note) {
     static const char *const KS[KS_N] = {"OFF", "UP 1/2 STEP", "DOWN 1/2 STEP", "UP A 4TH"};
@@ -2775,7 +2912,14 @@ static void setup_value(const jb_t *e, int r, char *buf, const uint8_t **col, co
     case R_RTEMPO:
         p = sq_cat(p, "TO "); p = sq_num(p, (uint32_t)song_bpm(e->s_song), 1); p = sq_cat(p, "  NOW "); sq_num(p, (uint32_t)e->s_bpm, 1);
         *col = e->s_bpm != song_bpm(e->s_song) ? C_WHITE : C_GREY; break;
+    case R_LPLAY:
+        sq_cat(p, e->lmode ? "EVERY CHORUS" : "HEAD IN AND OUT");
+        *note = e->lmode ? "THE MELODY IN EVERY CHORUS" : "FIRST CHORUS, AND THE LAST WHEN CHORUSES ARE SET";
+        break;
+    case R_LSOUND: { static const char *const LS[4] = {"HORN", "VIBES", "PIANO", "GUITAR"}; sq_cat(p, LS[e->lsound & 3]); break; }
+    case R_LOCT: sq_cat(p, e->loct < 0 ? "OCTAVE DOWN" : e->loct > 0 ? "OCTAVE UP" : "AS WRITTEN"); if (!e->loct) *col = C_GREY; break;
     }
+    if ((r == R_LPLAY || r == R_LSOUND || r == R_LOCT) && !has_melody()) *note = "THIS SONG HAS NO MELODY IN THE SONGBOOK";
 }
 static void draw_setup(void *r, const jb_t *e) {
     char buf[48], *p;
@@ -2856,6 +3000,99 @@ static void draw_bar_melody(void *r, int32_t x, int32_t y, int32_t xmax, int bar
     (void)r; (void)x; (void)y; (void)xmax; (void)bar; (void)tr; (void)col;
 #endif
 }
+#ifdef JB_MEL
+/* MELODY view: the melody on a staff that moves right to left under a fixed play line, the chords above it.
+ * Treble clef, no key signature: every black key carries its sharp or flat (flats in flat keys). Proportional spacing
+ * (2.5 px a 12th of a quarter: 30 px a beat); filled or open heads, stems, flags for 8ths and 16ths, dots. */
+#define SF_X0 OP1_Q10(12)
+#define SF_X1 OP1_Q10(308)
+#define SF_PLAY OP1_Q10(92)                              /* the play line */
+#define SF_U 2560                                        /* Q10 px per 12th of a quarter */
+#define SF_TOP OP1_Q10(93)                               /* the staff's top line (F5); lines 5 px apart, E4 at 113 */
+static int32_t st_x(int32_t u, int32_t pos8) {         /* x of a time (12ths from bar 1), Q10; far away: off screen */
+    int32_t d8 = u * 256 - pos8;
+    if (d8 > (400 << 8)) return SF_X1 + OP1_Q10(100);
+    if (d8 < -(400 << 8)) return SF_X0 - OP1_Q10(100);
+    return SF_PLAY + d8 * (SF_U >> 8);
+}
+static int32_t st_y(int step) { return SF_TOP + OP1_Q10(20) - (step - 37) * 2560; }   /* step 37 = E4 */
+static void st_sharp(void *r, int32_t x, int32_t y, const uint8_t *c) {
+    sq_line(r, x + OP1_Q10(1), y - OP1_Q10(4), x + OP1_Q10(1), y + OP1_Q10(4), 1024, c);
+    sq_line(r, x + OP1_Q10(3), y - OP1_Q10(5), x + OP1_Q10(3), y + OP1_Q10(3), 1024, c);
+    sq_line(r, x, y - OP1_Q10(1), x + OP1_Q10(4), y - OP1_Q10(2), 1024, c);
+    sq_line(r, x, y + OP1_Q10(2), x + OP1_Q10(4), y + OP1_Q10(1), 1024, c);
+}
+static void st_flat(void *r, int32_t x, int32_t y, const uint8_t *c) {
+    sq_line(r, x + OP1_Q10(1), y - OP1_Q10(6), x + OP1_Q10(1), y + OP1_Q10(2), 1024, c);
+    sq_line(r, x + OP1_Q10(1), y + OP1_Q10(2), x + OP1_Q10(4), y, 1024, c);
+    sq_line(r, x + OP1_Q10(4), y, x + OP1_Q10(1), y - OP1_Q10(1), 1024, c);
+}
+static void draw_staff(void *r, const jb_t *e, int start_bar, int tonic, int minor, int tr) {
+    static const int8_t SL[12] = {0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6}, FL[12] = {0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6};
+    static const int8_t BLACK[12] = {0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0};
+    int nb = e->nb == 3 ? 3 : 4, barU = nb * 12, state = e->s_state;
+    int maj = minor ? pcof(tonic + 3) : tonic, flats = maj == 5 || maj == 10 || maj == 3 || maj == 8 || maj == 1 || maj == 6;
+    /* where the play line is, in 12ths from bar 1 (Q8 for a smooth scroll between the band's ticks) */
+    int32_t pos8;
+    if (state == ST_PLAY && e->s_kind == BK_CHART) {
+        int32_t spt = e->spt >> 8, acc = e->acc >> 8, fr = spt > 0 ? (acc << 8) / spt : 0;   /* the way to the next tick */
+        pos8 = ((int32_t)(e->s_bar * barU + e->tick) << 8) + (fr < 0 ? 0 : fr > 255 ? 255 : fr);
+    } else if (state == ST_COUNT) pos8 = (int32_t)(start_bar * barU - barU + e->tick) * 256;
+    else if (state == ST_PLAY) pos8 = (int32_t)(e->s_kind == BK_INTRO ? start_bar : e->s_bar) * barU * 256;
+    else pos8 = (int32_t)(e->bcur >= 0 && e->bcur < e->nbars ? e->bcur : start_bar) * barU * 256;
+    /* x of a time (12ths), Q10 */
+    #define SF_XAT(u) st_x((int32_t)(u), pos8)
+    for (int k = 0; k < 5; k++) sq_line(r, SF_X0, SF_TOP + k * OP1_Q10(5), SF_X1, SF_TOP + k * OP1_Q10(5), 1024, C_GREY);
+    /* bar lines and the chords above, for the bars on screen */
+    int b0 = (pos8 / 256) / barU - 2, b1 = b0 + 6;
+    for (int b = b0 < 0 ? 0 : b0; b <= b1 && b < e->nbars; b++) {
+        int32_t x = SF_XAT(b * barU);
+        if (x >= SF_X0 && x <= SF_X1) sq_line(r, x, SF_TOP, x, SF_TOP + OP1_Q10(20), 1024, C_GREY);
+        chord_t prev = b > 0 ? chord_at(e, b - 1, nb - 1) : chord_at(e, b, 0);
+        for (int k = 0; k < nb; k++) {
+            chord_t c = chord_at(e, b, k); c.root = (int8_t)pcof(c.root + e->s_shift);
+            chord_t pc = prev; pc.root = (int8_t)pcof(pc.root + e->s_shift); prev = chord_at(e, b, k);
+            if (k > 0 && ceq(c, pc)) continue;
+            int32_t xc = SF_XAT(b * barU + k * 12) + OP1_Q10(2);
+            if (xc >= SF_X0 && xc < SF_X1 - OP1_Q10(24)) draw_chord(r, xc, OP1_Q10(76), 1024, c, 1024, C_GREY);
+        }
+    }
+    if (b0 < 0 && SF_XAT(0) > SF_X0) sq_line(r, SF_XAT(0), SF_TOP, SF_XAT(0), SF_TOP + OP1_Q10(20), 1024, C_GREY);
+    /* the notes */
+    int n = melw_n, now = (int)(pos8 / 256);
+    for (int i = 0; i < n; i++) {
+        const mel_t *m = &MELW[i];
+        if (m->a / barU >= e->nbars) break;
+        int32_t x = SF_XAT(m->a);
+        if (x > SF_X1) break;
+        if (x < SF_X0 + OP1_Q10(6)) continue;
+        int p = m->p + tr, pc = pcof(p), step = (p / 12) * 7 + (flats ? FL[pc] : SL[pc]);
+        int32_t y = st_y(step);
+        int playing = now >= m->a && now < m->a + m->d && state == ST_PLAY;
+        const uint8_t *col = playing ? C_BLUE : m->a + m->d <= now && state == ST_PLAY ? C_GREY : C_WHITE;
+        /* ledger lines */
+        for (int st = 35; st >= step && st >= 20; st -= 2) sq_line(r, x - OP1_Q10(5), st_y(st), x + OP1_Q10(5), st_y(st), 1024, C_GREY);   /* C4, A3 ... */
+        for (int st = 47; st <= step && st <= 60; st += 2) sq_line(r, x - OP1_Q10(5), st_y(st), x + OP1_Q10(5), st_y(st), 1024, C_GREY);  /* A5, C6 ... */
+        if (BLACK[pc]) { if (flats) st_flat(r, x - OP1_Q10(10), y, col); else st_sharp(r, x - OP1_Q10(10), y, col); }
+        int d = m->d, open = d >= 24;
+        if (open) jb_ring(r, x, y, OP1_Q10(3), 1024, col);
+        else { sq_line(r, x - OP1_Q10(2), y + 512, x + OP1_Q10(2), y - 512, 3584, col); }   /* a filled head, tilted */
+        if (d == 9 || d == 18 || d == 36 || d == 72) sq_line(r, x + OP1_Q10(6), y - OP1_Q10(1), x + OP1_Q10(7), y - OP1_Q10(1), OP1_Q10(2), col);
+        if (d < 48) {                                    /* stem, and flags under a quarter */
+            int up = step < 41;                          /* below B4: up */
+            int32_t sx = up ? x + OP1_Q10(3) : x - OP1_Q10(3), sy = up ? y - OP1_Q10(13) : y + OP1_Q10(13);
+            sq_line(r, sx, y, sx, sy, 1024, col);
+            int flags = d < 6 ? 2 : d < 12 ? 1 : 0;
+            for (int k = 0; k < flags; k++) {
+                int32_t fy = up ? sy + k * OP1_Q10(3) : sy - k * OP1_Q10(3);
+                sq_line(r, sx, fy, sx + OP1_Q10(4), fy + (up ? OP1_Q10(4) : -OP1_Q10(4)), 1024, col);
+            }
+        }
+    }
+    #undef SF_XAT
+    sq_line(r, SF_PLAY, OP1_Q10(86), SF_PLAY, OP1_Q10(128), 1024, C_BLUE);   /* the play line */
+}
+#endif
 /* PLAY: the chord now and next, the chart with the bar cursor, the form and anything queued for the next bar */
 static void draw_play(void *r, const jb_t *e) {
     int state = e->s_state, bar = e->s_bar, beat = e->s_beat & 3;
@@ -2977,31 +3214,37 @@ static void draw_play(void *r, const jb_t *e) {
 
     /* the chart: 3 lines of 4 bars. It follows the bar cursor while there is one, else the bar that plays. */
     sq_line(r, OP1_Q10(12), OP1_Q10(72), OP1_Q10(308), OP1_Q10(72), OP1_Q10(1), C_GREY);
-    int bc = e->bcur, line0 = (bc >= 0 && bc < e->nbars ? bc : state == ST_PLAY ? bar : start_bar) & ~3, nlines = (e->nbars + 3) >> 2;
-    if (nlines > 3) nlines = 3;
-    for (int ln = 0; ln < nlines; ln++) {
-        int first = line0 + ln * 4; while (first >= e->nbars) first -= (e->nbars + 3) & ~3;
-        if (first < 0) first = 0;
-        int32_t y0 = OP1_Q10(78 + ln * 20);
-        for (int i = 0; i < 4 && first + i < e->nbars; i++) {
-            int b = first + i, here = state == ST_PLAY && b == bar && e->s_kind == BK_CHART;
-            int32_t x0 = OP1_Q10(12 + i * 74);
-            const uint8_t *col = here ? C_WHITE : C_GREY;
-            sq_line(r, x0, y0 - OP1_Q10(1), x0, y0 + OP1_Q10(15), OP1_Q10(1), C_GREY);
-            if (here) sq_line(r, x0 + OP1_Q10(3), y0 + OP1_Q10(17), x0 + OP1_Q10(70), y0 + OP1_Q10(17), OP1_Q10(2), C_WHITE);
-            if (e->bars[b].section) { char s1[2] = { e->bars[b].section, 0 }; jb_text(r, x0 + OP1_Q10(62), y0, 819, s1, 819, C_RED); }
-            if (b == bc || (bc < 0 && state == ST_STOP && b == e->sbar && e->sbar > 0))   /* the bar cursor / the start bar */
-                box(r, x0 + OP1_Q10(2), y0 - OP1_Q10(3), x0 + OP1_Q10(72), y0 + OP1_Q10(19), OP1_Q10(1), b == e->jump ? C_RED : C_BLUE);
-            chord_t c0 = chord_at(e, b, 0), c2 = chord_at(e, b, 2);
-            c0.root = (int8_t)pcof(c0.root + e->s_shift); c2.root = (int8_t)pcof(c2.root + e->s_shift);
-            if (looping(e) && b >= loop_lo(e) && b <= loop_hi(e) && !here)
-                sq_line(r, x0 + OP1_Q10(3), y0 + OP1_Q10(17), x0 + OP1_Q10(70), y0 + OP1_Q10(17), OP1_Q10(1), C_BLUE);
-            if (cv == CV_MELODY) {                       /* the chord small, the melody notes under it */
-                int32_t x = draw_chord(r, x0 + OP1_Q10(5), y0 - OP1_Q10(1), 819, c0, OP1_Q10(1), C_GREY);
-                if (!ceq(c0, c2)) draw_chord(r, x + OP1_Q10(4), y0 - OP1_Q10(1), 819, c2, OP1_Q10(1), C_GREY);
-                draw_bar_melody(r, x0 + OP1_Q10(5), y0 + OP1_Q10(8), x0 + OP1_Q10(72), b, actual, col);
-            } else if (ceq(c0, c2)) draw_cv(r, x0 + OP1_Q10(5), y0 + OP1_Q10(2), 1434, c0, num, tonic, OP1_Q10(1), col);
-            else { draw_cv(r, x0 + OP1_Q10(4), y0, 1126, c0, num, tonic, OP1_Q10(1), col); draw_cv(r, x0 + OP1_Q10(34), y0 + OP1_Q10(7), 1126, c2, num, tonic, OP1_Q10(1), col); }
+#ifdef JB_MEL
+    if (cv == CV_MELODY) draw_staff(r, e, start_bar, pcof(key), minor, actual);
+    else
+#endif
+    {
+        int bc = e->bcur, line0 = (bc >= 0 && bc < e->nbars ? bc : state == ST_PLAY ? bar : start_bar) & ~3, nlines = (e->nbars + 3) >> 2;
+        if (nlines > 3) nlines = 3;
+        for (int ln = 0; ln < nlines; ln++) {
+            int first = line0 + ln * 4; while (first >= e->nbars) first -= (e->nbars + 3) & ~3;
+            if (first < 0) first = 0;
+            int32_t y0 = OP1_Q10(78 + ln * 20);
+            for (int i = 0; i < 4 && first + i < e->nbars; i++) {
+                int b = first + i, here = state == ST_PLAY && b == bar && e->s_kind == BK_CHART;
+                int32_t x0 = OP1_Q10(12 + i * 74);
+                const uint8_t *col = here ? C_WHITE : C_GREY;
+                sq_line(r, x0, y0 - OP1_Q10(1), x0, y0 + OP1_Q10(15), OP1_Q10(1), C_GREY);
+                if (here) sq_line(r, x0 + OP1_Q10(3), y0 + OP1_Q10(17), x0 + OP1_Q10(70), y0 + OP1_Q10(17), OP1_Q10(2), C_WHITE);
+                if (e->bars[b].section) { char s1[2] = { e->bars[b].section, 0 }; jb_text(r, x0 + OP1_Q10(62), y0, 819, s1, 819, C_RED); }
+                if (b == bc || (bc < 0 && state == ST_STOP && b == e->sbar && e->sbar > 0))   /* the bar cursor / the start bar */
+                    box(r, x0 + OP1_Q10(2), y0 - OP1_Q10(3), x0 + OP1_Q10(72), y0 + OP1_Q10(19), OP1_Q10(1), b == e->jump ? C_RED : C_BLUE);
+                chord_t c0 = chord_at(e, b, 0), c2 = chord_at(e, b, 2);
+                c0.root = (int8_t)pcof(c0.root + e->s_shift); c2.root = (int8_t)pcof(c2.root + e->s_shift);
+                if (looping(e) && b >= loop_lo(e) && b <= loop_hi(e) && !here)
+                    sq_line(r, x0 + OP1_Q10(3), y0 + OP1_Q10(17), x0 + OP1_Q10(70), y0 + OP1_Q10(17), OP1_Q10(1), C_BLUE);
+                if (cv == CV_MELODY) {                       /* the chord small, the melody notes under it */
+                    int32_t x = draw_chord(r, x0 + OP1_Q10(5), y0 - OP1_Q10(1), 819, c0, OP1_Q10(1), C_GREY);
+                    if (!ceq(c0, c2)) draw_chord(r, x + OP1_Q10(4), y0 - OP1_Q10(1), 819, c2, OP1_Q10(1), C_GREY);
+                    draw_bar_melody(r, x0 + OP1_Q10(5), y0 + OP1_Q10(8), x0 + OP1_Q10(72), b, actual, col);
+                } else if (ceq(c0, c2)) draw_cv(r, x0 + OP1_Q10(5), y0 + OP1_Q10(2), 1434, c0, num, tonic, OP1_Q10(1), col);
+                else { draw_cv(r, x0 + OP1_Q10(4), y0, 1126, c0, num, tonic, OP1_Q10(1), col); draw_cv(r, x0 + OP1_Q10(34), y0 + OP1_Q10(7), 1126, c2, num, tonic, OP1_Q10(1), col); }
+            }
         }
     }
 

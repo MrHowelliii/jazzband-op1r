@@ -53,4 +53,11 @@ test-lead:
 	$(CC) $(HOST_FLAGS) $(INCLUDES) test/lead_test.c -lm -o out/lead_test
 	./out/lead_test
 
-test-all: test test-lead test-styles test-songbook test-usb test-packs test-setlists test-form
+test-melody:
+	mkdir -p out
+	node ../tests/melody.test.cjs
+	$(CC) $(HOST_FLAGS) $(INCLUDES) test/melody_test.c -lm -o out/melody_test
+	./out/melody_test
+	python3 render_frames.py out/melody_frames.txt out/melody-preview.png || true
+
+test-all: test test-lead test-melody test-styles test-songbook test-usb test-packs test-setlists test-form

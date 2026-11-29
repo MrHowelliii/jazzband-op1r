@@ -40,7 +40,7 @@ function fakeDevice({ failData = false, cancelCommit = false, protocol = 3, drop
     if (cmd === 1) data = C.u32(protocol);
     if (cmd === 8) data = new TextEncoder().encode('op1r TEST');
     if (cmd === 2) written = 0;                              // each file starts at offset 0
-    if (cmd === 2) { const p = new TextDecoder().decode(payload.slice(8)); assert.match(p, /^plugins\/(jazzband|jbsongs|jbpiano|jbbass|jbguitar|jbdrums)\.op1p\0$/); paths.push(p.slice(0, -1)); }
+    if (cmd === 2) { const p = new TextDecoder().decode(payload.slice(8)); assert.match(p, /^plugins\/(jazzband|jbsongs|jbpiano|jbbass|jbguitar|jbdrums|jbnylon)\.op1p\0$/); paths.push(p.slice(0, -1)); }
     if (cmd === 3) {
       const offset = new DataView(payload.buffer, payload.byteOffset).getUint32(0, true);
       if (failData) status = 6;
@@ -154,13 +154,13 @@ module.exports = async function run() {
     const device = fakeDevice({macLimit:true}), statuses = [], client = new C.Updater(device.input, device.output, s => statuses.push(s), 100);
     await client.installMany(packs); client.close();
     assert.deepEqual(device.paths, C.SOUND_PACKS.map(n => `plugins/${n}.op1p`));
-    assert.equal(device.commands.filter(c => c === 5).length, 2, 'one commit (T1) for all four');
-    assert.equal(device.commands.filter(c => c === 4).length, 4, 'four files finished');
+    assert.equal(device.commands.filter(c => c === 5).length, 2, 'one commit (T1) for all five');
+    assert.equal(device.commands.filter(c => c === 4).length, C.SOUND_PACKS.length, 'five files finished');
     assert.ok(Math.max(...device.sizes) <= 128, 'every message fits the Mac USB-MIDI limit');
     assert.equal(Buffer.from(C.join(...device.chunks)).toString('hex'), Buffer.from(C.join(...packs)).toString('hex'));
-    assert.ok(statuses.some(s => /Uploading sound packs \(jbguitar, 3 of 4\)/.test(s)) && statuses.some(s => /Sound packs installed/.test(s)));
+    assert.ok(statuses.some(s => /Uploading sound packs \(jbguitar, 3 of 5\)/.test(s)) && statuses.some(s => /Sound packs installed/.test(s)));
     await assert.rejects(new C.Updater(device.input, device.output, () => {}, 50).installMany([packs[0], packs[0]]), /twice/);
-    checks++; console.log(`ok: four sound packs (${(packs.reduce((n, b) => n + b.length, 0) / 1048576).toFixed(2)} MB) in one session, one T1`);
+    checks++; console.log(`ok: five sound packs (${(packs.reduce((n, b) => n + b.length, 0) / 1048576).toFixed(2)} MB) in one session, one T1`);
   }
   {   /* memory plan on an OP-1 with every op1r 73 plugin, Jazz Band, the songbook and the four packs */
     const mem = JSON.parse(fs.readFileSync(path.join(__dirname, 'op1r_mem.json'), 'utf8'));
@@ -200,10 +200,10 @@ module.exports = async function run() {
     assert.ok(at > 0, 'entry magic present');
     assert.equal(d.getUint32(at + 8, true), text.length); assert.equal(d.getUint32(at + 12, true), C.fnv1a(text)); assert.equal(d.getUint32(at + 16, true), 1);
     assert.equal(Buffer.from(b.subarray(at + 20, at + 20 + text.length)).toString(), Buffer.from(text).toString());
-    assert.ok(b.subarray(at + 20 + text.length, at + 20 + 65536).every(x => x === 0), 'rest of the songbook area is empty');
+    assert.ok(b.subarray(at + 20 + text.length, at + 20 + 98304).every(x => x === 0), 'rest of the songbook area is empty');
     assert.equal(C.fnv1a(new TextEncoder().encode('a')), 0xe40c292c);
-    assert.throws(() => C.buildSongsPlugin(new Uint8Array(), 1), /1–65536/);
-    assert.throws(() => C.buildSongsPlugin(new Uint8Array(65537), 1), /1–65536/);
+    assert.throws(() => C.buildSongsPlugin(new Uint8Array(), 1), /1–98304/);
+    assert.throws(() => C.buildSongsPlugin(new Uint8Array(98305), 1), /1–98304/);
     assert.throws(() => C.buildSongsPlugin(text, 128), /1–127/);
   });
   {

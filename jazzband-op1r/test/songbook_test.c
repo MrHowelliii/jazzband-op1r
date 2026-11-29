@@ -63,9 +63,12 @@ int main(int argc, char **argv) {
         frames = fopen("out/browser_frames.txt", "w");
         params[2] = knob_for(0); scan();
         params[7] = (int16_t)(params[7] ^ (int16_t)0x8000); scan();   /* red push: play song 1 */
-        op1_fx_page[2][0] ^= 1; scan();                /* blue press: the switcher */
-        params[2] = knob_for(1); scan(); params[7] ^= 0x80; scan();   /* white to SONGS, white push: open */
-        if (e->screen != SCR_SONGS) { fputs("FAIL: switcher did not open SONGS\n", stderr); return 1; }
+        for (int k = 0; k < SCR_N && e->screen != SCR_SONGS; k++) {   /* Shift taps (a scan is too long: a hold) */
+            host_shift = 1; for (int i = 0; i < 20; i++) { int16_t l[64] = {0}, r[64] = {0}; FX_jazzband.render_stereo(2, l, r, params); }
+            host_shift = 0; scan();
+            if (e->screen == SCR_MIX) { params[2] = knob_for(1); scan(); }   /* white one on (on MIX: a row), for the clicks below */
+        }
+        if (e->screen != SCR_SONGS) { fputs("FAIL: Shift taps did not reach SONGS\n", stderr); return 1; }
         int base = e->row;
         for (int k = 1; k <= 9; k++) { params[2] = knob_for(1 + k); scan(); }
         if (!(e->cursor == (base + 9) % 12 && e->song == 0 && e->state == ST_PLAY)) { fprintf(stderr, "FAIL: browsing while playing changed the song (%d)\n", e->cursor); return 1; }

@@ -5,6 +5,29 @@ band to everything you play: swing drums, a walking bass, Bill Evans-style rootl
 guitar. It follows the OP-1's tempo, and its screen shows the current chord, the next chord, the beat, the bar,
 the key and the current line of the chart.
 
+## Next (unreleased): melodies from Jazzbook lead sheets, on a scrolling staff
+
+The companion imports **Jazzbook lead sheets** (github.com/MrHowelliii/jazzbook, `leads/*.json`, or its **Jazzbook lead
+sheets** button for *462 Jazz Standards*). Each becomes a song whose chart is the lead sheet's form unrolled (repeats,
+endings, D.S. / Coda), its key, tempo and feel, and **its melody** (♪ in the song list). Add the ones you want to the
+OP-1 songbook and send it as usual.
+
+On the OP-1:
+- **PLAY, blue press → MELODY**: the melody on a treble staff that **moves right to left under a fixed play line**
+  while the band plays (stopped, it shows blue's bar). Chord symbols above, bar lines, proportional spacing, filled
+  and open heads, stems, flags, dots, ledger lines; no key signature, every black key carries its ♯ or ♭ (flats in
+  flat keys). Notes already played turn grey, the one sounding blue. It follows the key you play in.
+- **The band plays the melody too**: the head in the first chorus, and in the last when SETTINGS › PRACTICE ›
+  CHORUSES is set (head in and out); the choruses between are for solos. 8ths swing (straight in the bossa); triplets
+  stay as written; the pickup plays over the count-in.
+- **SETTINGS › MELODY**: PLAYS (head in and out / every chorus), SOUND (horn, vibes, piano, guitar), OCTAVE.
+- **MIX**: a fifth row, MELODY: white press mutes it, red sets its level.
+
+Songbook format: field 7 of a song line is the melody (base64url text, about 2 characters a note; see `MEL` in
+`jazzband.c`), so older plugins ignore it. The USB songbook (`jbsongs`) grows to 96 KB to hold 127 songs with
+melodies; disk mode (synth slot 5) stays at 64 KB. Plugin memory: jazzband 255 KB, jbsongs 99 KB (about 58 KB more
+than 1.5 with the 64 KB songbook). The horn's CPU use on the OP-1 is not measured yet.
+
 ## Next (unreleased): five screens, a Shift tap between them, blue through the song
 
 **Tap Shift** (press and release within a quarter second, no knob turned) for the next screen: **PLAY → MIX → BAND →
@@ -22,9 +45,8 @@ way between screens: the blue-press switcher is gone.
 | **White** | the key, a semitone a click (stopped: at once; playing: at the next bar, turning back cancels; turns the key cycle off) | the bar menu on blue's bar: START HERE / JUMP NEXT BAR / CANCEL |
 | Red | tempo | play / finish / stop |
 
-The view shows in blue above the chart and stays until you change it. MELODY appears only when the song has a melody:
-the OP-1 songbook doesn't carry melodies yet, so on the OP-1 blue toggles NAMES and NUMBERS for now; the web and iOS
-builds (with `JB_LEAD`) get all three. Blue is a plain knob (op1r has push bits for two stepped knobs, and white and red
+The view shows in blue above the chart and stays until you change it. MELODY appears only when the song has a melody
+(a Jazzbook lead sheet: see above); for other songs blue toggles NAMES and NUMBERS. Blue is a plain knob (op1r has push bits for two stepped knobs, and white and red
 need them), read relative to where it was, so it has end stops: at an end, turn back the other way (the bars wrap).
 
 **Other screens**

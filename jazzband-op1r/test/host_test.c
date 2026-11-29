@@ -143,7 +143,7 @@ int main(int argc, char **argv) {
 
     /* SONGS: browse, then a white press queues the song for the next bar; the band keeps playing */
     go_screen(SCR_SONGS);
-    CHECK(e->screen == SCR_SONGS && e->state == ST_PLAY && e->song == 0, "blue, white, white: SONGS; the band plays on");
+    CHECK(e->screen == SCR_SONGS && e->state == ST_PLAY && e->song == 0, "Shift taps: SONGS; the band plays on");
     white_turn(1); run(1, 1);
     CHECK(e->cursor == 1 && e->song == 0 && e->pend < 0, "a white turn browses only (cursor on song 2)");
     frame("song browser");

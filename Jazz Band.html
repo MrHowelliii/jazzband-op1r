@@ -443,8 +443,8 @@ try { const t = localStorage.getItem('jb.theme'); if (t === 'light' || t === 'da
 
     <section class="import-area" id="importDrop" aria-label="Import song files">
       <span class="import-symbol" aria-hidden="true">＋</span>
-      <div><h2>Add songs</h2><p>Drop iReal Pro exports or Jazz Band backups (HTML, text or JSON)</p></div>
-      <button class="btn" id="browseFiles">Choose files</button><input id="libraryFiles" type="file" accept=".html,.htm,.txt,.url,.json" multiple hidden>
+      <div><h2>Add songs</h2><p>Drop iReal Pro exports, Jazzbook lead sheets (leads/*.json, with melodies) or Jazz Band backups</p></div>
+      <button class="btn" id="browseFiles">Choose files</button><button class="btn" id="jazzbookImport">Jazzbook lead sheets</button><input id="libraryFiles" type="file" accept=".html,.htm,.txt,.url,.json" multiple hidden>
     </section>
     <details class="paste-import"><summary>Paste an iReal Pro link instead</summary><textarea id="irLink" class="link" spellcheck="false" aria-label="iReal Pro link or HTML" placeholder="irealb://…"></textarea><button class="btn" id="irImport">Import</button></details>
     <p class="import-feedback" id="irMsg" role="status"></p>
@@ -1090,19 +1090,25 @@ var OPD = (function () {
     const t = Math.min(320, Math.max(40, Math.round(Number(s.tempo) || 140))), p = Math.round(Number(s.practice));
     return Number.isFinite(p) && p >= 40 && p <= 320 && p !== t ? [p, t] : [t];
   }
+  // field 7 (a Jazzbook song's melody, base64url text) needs field 6, so a song with a melody always writes both tempos
   function songbookText(songs, sets = []) {
     const lines = sets.filter(x => x.items.length).slice(0, 16).map((x, i) => `@${cleanSetName(x.name, i)}|${x.items.join(' ')}\n`).join('');
-    return songs.map(s => [cleanTitle(s.title), ((s.key % 12) + 12) % 12, s.minor ? 1 : 0, s.ballad ? 1 : 0,
-      String(s.chart).replace(/[\r\n;]+/g, ' ').replace(/\s+/g, ' ').trim(), ...bookTempos(s)].join(';')).join('\n') + '\n' + lines;
+    return songs.map(s => {
+      const mel = typeof s.melody === 'string' && /^[A-Za-z0-9_-]+$/.test(s.melody) ? s.melody : '', tempos = bookTempos(s);
+      return [cleanTitle(s.title), ((s.key % 12) + 12) % 12, s.minor ? 1 : 0, s.ballad === 2 ? 2 : s.ballad ? 1 : 0,
+        String(s.chart).replace(/[\r\n;]+/g, ' ').replace(/\s+/g, ' ').trim(), ...tempos,
+        ...(mel ? [...(tempos.length < 2 ? [tempos[0]] : []), mel] : [])].join(';');
+    }).join('\n') + '\n' + lines;
   }
+  const USB_BOOK_MAX = 98304, DISK_BOOK_MAX = Math.min(65536, Math.floor((MAX_SAMPLES - 16) / 4) - 13);
   function buildSongbook(songs, sets = []) {
     if (!songs.length || songs.length > 127) throw new Error('select 1–127 songs');
     const text = new TextEncoder().encode(songbookText(songs, sets));
-    if (text.length > 65536) throw new Error(`songbook too big: ${text.length} chart bytes (device maximum 65,536)`);
-    const bytes = withChecksum([74, 66, 83, 66, 1, ...u32le(text.length), ...text]);   // "JBSB" v1
-    const samples = encodeStream(bytes);
-    if (samples.length > MAX_SAMPLES) throw new Error(`songbook too big: ${text.length} bytes (max ${Math.floor((MAX_SAMPLES - 16) / 4) - 13})`);
-    return { samples, text, bytes: text.length, count: songs.length, sets: sets.filter(x => x.items.length).slice(0, 16).length, capacity: Math.min(65536, Math.floor((MAX_SAMPLES - 16) / 4) - 13) };
+    if (text.length > USB_BOOK_MAX) throw new Error(`songbook too big: ${text.length.toLocaleString()} bytes (the OP-1 takes ${USB_BOOK_MAX.toLocaleString()}). Melodies take room: remove some songs.`);
+    let samples = null;                                 // disk mode (synth slot 5): 64 KB at most
+    if (text.length <= DISK_BOOK_MAX) { const s = encodeStream(withChecksum([74, 66, 83, 66, 1, ...u32le(text.length), ...text])); if (s.length <= MAX_SAMPLES) samples = s; }
+    return { samples, text, bytes: text.length, count: songs.length, sets: sets.filter(x => x.items.length).slice(0, 16).length, capacity: USB_BOOK_MAX,
+      melodies: songs.filter(s => s.melody).length };
   }
 
   /* ---------------- multisample ---------------- */
@@ -1717,7 +1723,7 @@ function selectedBook(checkWarnings = true) {
   if (checkWarnings && pick.some(s => s.warnings?.length) && !$('acceptWarnings').checked) throw Error('Review the import warnings and tick the acknowledgment before exporting these songs.');
   const at = new Map(pick.map((s, i) => [s, i]));
   const lists = sets.map(set => ({name:set.name, items:setSongs(set).map(s => at.get(s)).filter(i => i !== undefined)}));
-  return OPD.buildSongbook(pick.map(s => ({...songKey(s), title:s.title, ballad:s.style === 1, chart:s.chart, tempo:s.tempo, practice:s.practice})), lists);
+  return OPD.buildSongbook(pick.map(s => ({...songKey(s), title:s.title, ballad:s.style === 2 ? 2 : s.style === 1, chart:s.chart, tempo:s.tempo, practice:s.practice, melody:s.melody})), lists);
 }
 /* ---- set lists ---- */
 const SET_MAX = 16;
@@ -1847,7 +1853,7 @@ if (!HAS_MIDI) { $('noMidi').hidden = false; setChip('off', 'No USB here'); }
 function tempoLabel(s) { return s.practice && s.practice !== s.tempo ? `${s.practice} BPM (original ${s.tempo})` : `${s.tempo} BPM`; }
 function songCard(s, i, inBook, order) {
   const title = escapeHTML(s.title), selected = s.op1 !== false;
-  const metadata = [s.composer, `${JB.parseChart(s.chart, 0).length} bars`, tempoLabel(s)].filter(Boolean).map(escapeHTML).join(' · ');
+  const metadata = [s.composer, `${JB.parseChart(s.chart, 0).length} bars`, tempoLabel(s), s.melody ? '♪ melody' : ''].filter(Boolean).map(escapeHTML).join(' · ');
   return `<div class="song-card" draggable="true" data-song-index="${i}" data-origin="${inBook ? 'book' : 'library'}">
     <span class="drag-handle" aria-hidden="true">⠿</span>${inBook ? `<span class="song-number">${String(order + 1).padStart(2, '0')}</span>` : ''}
     <div class="song-info"><button class="song-name" data-preview="${i}" aria-label="Preview ${title}">${title}</button><div class="song-meta">${metadata}</div>${(s.warnings || []).map(w => `<div class="song-warning">${escapeHTML(w)}</div>`).join('')}</div>
@@ -1899,7 +1905,7 @@ function renderLib() {
   let valid = false;
   try {
     const book = selectedBook(false); valid = true;
-    $('libraryCapacity').textContent = `${book.count} ${book.count === 1 ? 'song' : 'songs'}${book.sets ? ` · ${book.sets} set ${book.sets === 1 ? 'list' : 'lists'}` : ''} · ${book.bytes.toLocaleString()} / ${book.capacity.toLocaleString()} chart bytes`;
+    $('libraryCapacity').textContent = `${book.count} ${book.count === 1 ? 'song' : 'songs'}${book.melodies ? ` (${book.melodies} with melody)` : ''}${book.sets ? ` · ${book.sets} set ${book.sets === 1 ? 'list' : 'lists'}` : ''} · ${book.bytes.toLocaleString()} / ${book.capacity.toLocaleString()} bytes${book.samples ? '' : ' · USB only (too big for disk mode)'}`;
     $('capacityFill').style.width = `${Math.min(100, book.bytes / book.capacity * 100)}%`;
   } catch (error) {
     $('libraryCapacity').textContent = selected.length ? error.message : '0 songs · Add at least one song to save a songbook.';
@@ -1977,6 +1983,16 @@ async function importLibraryFiles(files) {
   }
   $('irMsg').textContent = messages.join(' · ');
 }
+/* Jazzbook (github.com/MrHowelliii/jazzbook): its lead sheets come with the melody; they arrive in the library unselected */
+const JAZZBOOK_LEADS = 'https://raw.githubusercontent.com/MrHowelliii/jazzbook/main/leads/462jazz.json';
+$('jazzbookImport').onclick = async () => {
+  $('irMsg').textContent = 'Loading the Jazzbook lead sheets…';
+  try {
+    const r = await fetch(JAZZBOOK_LEADS, { cache: 'no-cache' });
+    if (!r.ok) throw Error(`Jazzbook answered ${r.status}`);
+    $('irMsg').textContent = `Jazzbook, 462 Jazz Standards: ${importText(await r.text())}. Songs with ♪ carry their melody to the OP-1.`;
+  } catch (e) { $('irMsg').textContent = `${e.message}. Or download leads/462jazz.json from the jazzbook repository and drop it here.`; }
+};
 $('libraryFiles').onchange = async event => { await importLibraryFiles([...event.target.files]); event.target.value = ''; };
 $('browseFiles').onclick = () => $('libraryFiles').click();
 const importDrop = $('importDrop');
@@ -1994,15 +2010,18 @@ $('libraryBackup').onclick = () => download(JSON.stringify({format:'jazzband-lib
 $('librarySearch').oninput = renderLib;
 $('libraryAll').onclick = () => { if (songs.length > 127) { $('sbMsg').textContent = 'Your library has more than 127 songs. Add songs individually to make a smaller songbook.'; return; } songs.forEach(s => s.op1 = true); libraryChanged(); };
 $('libraryNone').onclick = () => { songs.forEach(s => s.op1 = false); libraryChanged(); };
+const DISK_TOO_BIG = 'This songbook is bigger than disk mode takes (64 KB; melodies take room). Send it over USB instead.';
 $('sbBuild').onclick = () => {
   try {
-    const b = selectedBook(); download(OPD.writeOP1Aiff(b.samples, 'jb songbook', 440), 'jb songbook.aif');
+    const b = selectedBook(); if (!b.samples) throw Error(DISK_TOO_BIG);
+    download(OPD.writeOP1Aiff(b.samples, 'jb songbook', 440), 'jb songbook.aif');
     $('sbMsg').textContent = `Downloaded ${b.count} songs. Copy jb songbook.aif into the OP-1 synth folder, eject, and load it into synth slot 5. No rebuild needed.`;
   } catch (e) { $('sbMsg').textContent = e.message; }
 };
 $('sbSave').onclick = async () => {
   try {
     const b = selectedBook(), revision = songbookRevision;
+    if (!b.samples) throw Error(DISK_TOO_BIG);
     if (!window.showDirectoryPicker) throw Error('Direct folder saving requires Chrome or Edge. Use Download songbook instead.');
     // Request the handle directly from this click, while the browser has user activation.
     const dir = await window.showDirectoryPicker({id:'jazzband-op1-synth', mode:'readwrite'});
