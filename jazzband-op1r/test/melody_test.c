@@ -21,6 +21,10 @@ static void red(void) { params[7] = (int16_t)(params[7] ^ (int16_t)0x8000); run(
 static void bpush(void) { op1_fx_page[2][0] ^= 1; run(2); }
 static void tap(void) { host_shift = 1; run(20); host_shift = 0; run(1); }
 static jb_t *e;
+static int lead_on(void) {                               /* a melody note sounding: a piano voice in the centre, not let go */
+    for (int i = 0; i < JB_VOICES; i++) { voice_t *v = &e->v[i]; if (v->active && v->type == VT_PIANO && v->pl == 23170 && v->pr == 23170 && v->len > 0 && v->len < 0x7FFFFFFF) return 1; }
+    return 0;
+}
 static void go(int scr) { for (int k = 0; k < SCR_N && e->screen != scr; k++) tap(); }
 static void frame(const char *label) {
     host_lines_n = 0; SCREEN_jazzband.update(0, 16);
@@ -61,15 +65,32 @@ int main(void) {
     CHECK(e->cview == CV_MELODY, "blue twice: the MELODY view");
     frame("MELODY stopped");
 
+    /* the staff's scroll: from the count-in through three bar lines the play position only moves forward, a little
+     * a block (1.6.2 paired the new bar's tick 0 with the old bar number for a tick: a bar back, then forward) */
+    red();
+    {   long w = 0; int32_t prev = MPOS_HOLD, back = 0, big = 0; long seen = 0; int lines = 0, pb = -1;
+        while (!(e->state == ST_PLAY && e->bar == 3 && e->tick > 6) && w < 40000) {
+            run(1); w++;
+            int32_t p = staff_pos8(e, 0);
+            if (st_last == MPOS_HOLD) { prev = MPOS_HOLD; continue; }
+            if (prev != MPOS_HOLD) { seen++; if (p < prev) back++; if (p - prev > 96) big++; }
+            prev = p;
+            if (e->state == ST_PLAY && e->bar != pb) { pb = e->bar; lines++; }
+        }
+        CHECK(seen > 1000 && lines >= 4 && !back && !big, "the staff scrolls evenly over the count-in and %d bar lines (%ld blocks, %d steps back, %d jumps)", lines, seen, (int)back, (int)big);
+        red(); red();
+        w = 0; while (e->state != ST_STOP && w < 40000) { run(1); w++; }
+    }
+
     /* play: the head in chorus 1, then the lead rests (no chorus count) */
     red();
     { long w = 0; while (e->state != ST_PLAY && w < 6000) { run(1); w++; } }
-    { long w = 0; int heard = 0; while (e->bar < 1 && w < 6000) { run(1); w++; if (JL.v[0].on) heard = 1; } CHECK(heard, "the horn plays in chorus 1"); }
+    { long w = 0; int heard = 0; while (e->bar < 1 && w < 6000) { run(1); w++; if (lead_on()) heard = 1; } CHECK(heard && JL.sound == 1, "the piano plays the melody in chorus 1"); }
     { long w = 0; while (!(e->bar == 2 && e->tick == 7) && w < 6000) { run(1); w++; } }
     frame("MELODY playing, bar 3");
     { long w = 0; while (e->chorus < 2 && w < 40000) { run(1); w++; } }
     { long w = 0; while (e->bar < 1 && w < 8000) { run(1); w++; } }   /* chorus 1's last note has let go */
-    { long w = 0; int heard = 0; while (e->bar < 3 && w < 8000) { run(1); w++; if (JL.v[0].on && !JL.v[0].rel) heard = 1; } CHECK(e->chorus == 2 && !heard, "chorus 2: the melody rests (solos)"); }
+    { long w = 0; int heard = 0; while (e->bar < 3 && w < 8000) { run(1); w++; if (lead_on()) heard = 1; } CHECK(e->chorus == 2 && !heard, "chorus 2: the melody rests (solos)"); }
     red(); red();
     { long w = 0; while (e->state != ST_STOP && w < 40000) { run(1); w++; } }
 
@@ -77,11 +98,11 @@ int main(void) {
     go(SCR_SETTINGS); turn(SC_MELODY - e->srow); push();
     CHECK(e->scat == SC_MELODY, "SETTINGS: MELODY");
     turn(1); rturn(1); CHECK(e->lmode == 1 && JL.mask == 0xFFFFFFFFu, "PLAYS: EVERY CHORUS");
-    turn(1); rturn(1); CHECK(e->lsound == 1 && JL.sound == 3, "SOUND: VIBES");
+    CHECK(setup_rows(SC_MELODY) == 3 && JL.sound == 1, "no SOUND row: the piano is the melody's only sound");
     turn(1); rturn(1); CHECK(e->loct == 1 && JL.oct == 1, "OCTAVE: UP");
     frame("SETTINGS melody");
-    rturn(-1); turn(-1); rturn(-1); turn(-1); rturn(1);
-    CHECK(e->lmode == 0 && e->lsound == 0 && e->loct == 0, "back to head in and out, horn, as written");
+    rturn(-1); turn(-1); rturn(1);
+    CHECK(e->lmode == 0 && JL.sound == 1 && e->loct == 0, "back to head in and out, as written");
     /* a chorus count: head in and out */
     turn(-1); push(); turn(SC_PRACTICE - e->srow); push();
     for (int k = 0; k < 8 && setup_row(e->scat, e->srow) != R_CHORUS; k++) turn(1);

@@ -87,8 +87,10 @@ int main(void) {
     bpush();
     CHECK(e->cview == CV_NUMBERS && e->screen == SCR_PLAY && e->bcur == 0, "blue press: chord numbers (still PLAY, the cursor stays)");
     frame("PLAY chord numbers");
-    CHECK(!strcmp(DEG[pcof(chord_at(e, 2, 0).root - 0)], "2") && !strcmp(DEG[pcof(chord_at(e, 3, 0).root - 0)], "5")
-          && !strcmp(DEG[pcof(chord_at(e, 4, 0).root - 0)], "3"), "numbers in C: D-7 = 2, G7 = 5, E-7 = 3");
+    CHECK(!strcmp(DEG[pcof(chord_at(e, 2, 0).root - 0)], "II") && !strcmp(DEG[pcof(chord_at(e, 3, 0).root - 0)], "V")
+          && !strcmp(DEG[pcof(chord_at(e, 4, 0).root - 0)], "III"), "numerals in C: D-7 = ii, G7 = V, E-7 = iii");
+    CHECK(thirdq(chord_at(e, 2, 0).q) == 3 && thirdq(chord_at(e, 3, 0).q) == 4 && thirdq(chord_at(e, 4, 0).q) == 3
+          && !strcmp(RQUALS[Q_MIN7], "7") && !strcmp(RQUALS[Q_DOM7], "7"), "small numerals for the minor chords: ii7 V7 iii7");
     bpush();
     CHECK(e->cview == CV_NAMES, "blue press again: names (no melody in this songbook, so no MELODY view)");
     run(20000);
@@ -246,14 +248,18 @@ int main(void) {
     { band_to(I_PIANO); rturn(1);
       CHECK(e->sty[I_PIANO] == 1, "PIANO +1: RED GARLAND");
       rturn(9);
-      CHECK(e->sty[I_PIANO] == 0, "PIANO: 10 players, then around to BILL EVANS");
+      CHECK(e->sty[I_PIANO] == NPLAY[I_PIANO] - 1, "PIANO: 10 players, the list stops at the last (no wrap)");
+      rturn(3); CHECK(e->sty[I_PIANO] == NPLAY[I_PIANO] - 1, "PIANO: more clicks stay on the last");
+      rturn(-12); CHECK(e->sty[I_PIANO] == 0, "PIANO: back down, it stops at BILL EVANS");
       band_to(I_DRUMS); rturn(-2);
-      CHECK(e->sty[I_DRUMS] == DR_ROACH, "DRUMS -2 from JIMMY COBB: MAX ROACH (12 drummers)");
+      CHECK(e->sty[I_DRUMS] == DR_COBB, "DRUMS -2 from JIMMY COBB: still JIMMY COBB");
+      rturn(DR_ROACH);
+      CHECK(e->sty[I_DRUMS] == DR_ROACH, "DRUMS: up to MAX ROACH (12 drummers)");
       frame("BAND roach");
-      band_to(I_GUITAR); rturn(-1);
-      CHECK(e->sty[I_GUITAR] == GT_GILBERTO, "GUITAR -1: JOAO GILBERTO");
+      band_to(I_GUITAR); rturn(GT_GILBERTO + 2);
+      CHECK(e->sty[I_GUITAR] == GT_GILBERTO, "GUITAR: the list stops at JOAO GILBERTO");
       frame("BAND");
-      band_to(I_DRUMS); rturn(2); band_to(I_GUITAR); rturn(1); }
+      band_to(I_DRUMS); rturn(-DR_ROACH); band_to(I_GUITAR); rturn(-GT_GILBERTO); }
     setup_open(SC_ARRANGE);
     { int b0 = e->ballad, s0 = e->bossa;
       set_value(R_FEEL, 0); while (e->ballad || e->bossa) rturn(1);
