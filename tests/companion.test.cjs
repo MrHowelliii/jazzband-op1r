@@ -200,7 +200,15 @@ module.exports = async function run() {
     assert.ok(at > 0, 'entry magic present');
     assert.equal(d.getUint32(at + 8, true), text.length); assert.equal(d.getUint32(at + 12, true), C.fnv1a(text)); assert.equal(d.getUint32(at + 16, true), 1);
     assert.equal(Buffer.from(b.subarray(at + 20, at + 20 + text.length)).toString(), Buffer.from(text).toString());
-    assert.ok(b.subarray(at + 20 + text.length, at + 20 + 98304).every(x => x === 0), 'rest of the songbook area is empty');
+    const gap = C.songsTemplate(text.length).gap;
+    assert.equal(gap, 8192, 'a short songbook: the smallest template');
+    assert.ok(b.subarray(at + 20 + text.length, at + 20 + gap).every(x => x === 0), 'rest of the songbook area is empty');
+    assert.equal(C.buildSongsPlugin(new Uint8Array(20000).fill(65), 1).length, C.validateAnyPlugin(C.buildSongsPlugin(new Uint8Array(20000).fill(65), 1)).memory + 1037, '20 KB: the 32 KB template');
+    { const r = C.roomFor([{ name: 'jazzband', size: 138569 }, { name: 'steve', size: 700000 }, { name: 'jbsongs', size: 99921 }], [b]);
+      assert.ok(r.fits && r.after === 255576 + 719748 + C.validateAnyPlugin(b).memory, 'roomFor: the new songbook replaces the old one'); }
+    { const big = Object.keys(C.OP1R_MEM).map(n => ({ name: n, size: 1000 }));
+      const r = C.roomFor([...big, { name: 'jazzband', size: 138569 }, ...C.SOUND_PACKS.map(n => ({ name: n, size: 700000 }))], [b]);
+      assert.ok(!r.fits && r.short > 0, 'roomFor: a full OP-1'); }
     assert.equal(C.fnv1a(new TextEncoder().encode('a')), 0xe40c292c);
     assert.throws(() => C.buildSongsPlugin(new Uint8Array(), 1), /1–98304/);
     assert.throws(() => C.buildSongsPlugin(new Uint8Array(98305), 1), /1–98304/);
