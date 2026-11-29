@@ -41,6 +41,13 @@ ok(lines[0].split(';').length === 8 && lines[0].split(';')[5] === '160' && lines
 ok(lines[1].split(';')[3] === '1', 'the waltz is a ballad');
 ok(book.melodies === 2 && book.samples, 'small enough for disk mode too');
 ok(C.validateSongs([a], OPDscope.JB.parseChart)[0].melody === a.melody, 'the library keeps the melody');
+ok(C.songbookText([{ ...a, ballad: 0 }, { ...b, ballad: b.style }]) === new TextDecoder().decode(book.text), 'companion-core songbookText = the page\'s');
+{ const u = C.buildUsbSongbook([a, b]); ok(C.validatePlugin(u.file).name === 'jbsongs' && u.melodies === 2 && u.count === 2, 'buildUsbSongbook: a jbsongs.op1p'); }
+{ const up = C.leadToSong(leads[0], { transpose: 2, tempo: 132, feel: 6 }), m2 = C.decodeMelody(up.melody);
+  ok(up.key === 7 && up.chart.startsWith('*A G^7 | A-7 D7b9') && up.tempo === 132 && up.style === 2, `transposed to G, 132, samba -> bossa: ${up.chart.slice(0, 30)}`);
+  ok(m2.notes.every((x, i) => x.p === m.notes[i].p + 2 && x.a === m.notes[i].a), 'the melody moves with it'); }
+{ const chords = C.leadToSong({ title: 'Chords Only', key: 0, bars: [{ c: [[0, 'C6', 'C6']] }, { c: [[0, 'G7', 'G7']] }] });
+  ok(!chords.melody && chords.chart === '*A C6 | G7 |', 'a chart without notes: no melody field'); }
 fs.mkdirSync(path.join(__dirname, '../jazzband-op1r/out'), { recursive: true });
 fs.writeFileSync(path.join(__dirname, '../jazzband-op1r/out/melody_book.txt'), new TextDecoder().decode(book.text));
 fs.writeFileSync(path.join(__dirname, '../jazzband-op1r/out/melody_expect.txt'),

@@ -197,16 +197,20 @@ var JazzCompanion = (() => {
     }
     return { pc: (pc + 12) % 12, tok: LEAD_ROOTS[(pc + 12) % 12] + q, q };
   }
+  function leadShift(c, tr) { return !c || !tr ? c : { ...c, pc: (c.pc + tr) % 12, tok: LEAD_ROOTS[(c.pc + tr) % 12] + c.q }; }
   const MAX_BARS = 128;                                   /* JB_MAXBARS: the plugin keeps this many */
-  function leadToSong(lead) {
+  /* opts (all optional): transpose (semitones: chart, key and melody move together), tempo (BPM), feel (0 swing,
+   * 1 ballad, 2 bossa nova) — e.g. what a play-along remembers for the tune */
+  function leadToSong(lead, opts = {}) {
+    const tr = ((Math.round(Number(opts.transpose) || 0) % 12) + 12) % 12;
     const pick = lead.pickup ? lead.bars[0] : null, body = lead.pickup ? lead.bars.slice(1) : lead.bars.slice();
     const meter = lead.time || [4, 4], beats = meter[0] * 4 / (meter[1] || 4) === 3 ? 3 : 4, barU = beats * 12;
     const form = leadUnroll(body).slice(0, MAX_BARS);
     let cur = null;
     const perBeat = body.map(b => { const out = []; for (let k = 0; k < beats; k++) {
-      for (const c of b.c || []) { const bt = Math.floor(c[0] / 48); if (bt === k || (k === beats - 1 && bt > k)) { const x = leadChord(c); if (x) cur = x; } }
+      for (const c of b.c || []) { const bt = Math.floor(c[0] / 48); if (bt === k || (k === beats - 1 && bt > k)) { const x = leadShift(leadChord(c), tr); if (x) cur = x; } }
       out.push(cur); } return out; });
-    const first = perBeat.flat().find(Boolean) || { pc: 0, tok: 'C6', q: '6' };
+    const first = perBeat.flat().find(Boolean) || leadShift({ pc: 0, tok: 'C6', q: '6' }, tr);
     const section = new Array(body.length).fill(0); let letter = 65;
     body.forEach((b, i) => { if (b.e && i > 0) return; if (i === 0 || b.rs || body[i - 1].db || (b.sg && b.sg.length)) { section[i] = letter; letter = Math.min(letter + 1, 90); } });
     const bars = form.map((src, j) => {
@@ -222,12 +226,12 @@ var JazzCompanion = (() => {
     const add = (a48, d48, raw) => {
       if (!raw) { tie = null; return; }
       const p = raw & 127, a = Math.round(a48 / 4), end = Math.round((a48 + d48) / 4);
-      if (raw >= 128 && tie && tie.p === p) { tie.d = Math.max(1, end - tie.a); return; }
+      if (raw >= 128 && tie && tie.p === (p + tr > 108 ? p + tr - 12 : p + tr)) { tie.d = Math.max(1, end - tie.a); return; }
       const prev = notes[notes.length - 1];
       if (prev && a <= prev.a) return;                    /* two notes at once: the first */
       if (prev && prev.a + prev.d > a) prev.d = a - prev.a;
       if (end <= a) return;
-      tie = { a, d: end - a, p }; notes.push(tie);
+      tie = { a, d: end - a, p: p + tr > 108 ? p + tr - 12 : p + tr }; notes.push(tie);
     };
     let pickup = 0;
     if (pick && pick.n) {
@@ -238,14 +242,40 @@ var JazzCompanion = (() => {
     form.forEach((src, j) => { const n = body[src].n || []; for (let k = 0; k < n.length; k += 3) add(j * barU * 4 + n[k], n[k + 1], n[k + 2]); });
     const kept = notes.filter(x => x.a >= -pickup && x.d > 0).slice(0, 640);
     /* key: the signature's major key, or its relative minor when the tune ends there on a minor chord */
-    const tonic = (((lead.key || 0) * 7) % 12 + 12) % 12, rel = (tonic + 9) % 12;
+    const tonic = ((((lead.key || 0) * 7) % 12 + 12) % 12 + tr) % 12, rel = (tonic + 9) % 12;
     const tail = form.slice(-2).flatMap(src => perBeat[src]).filter(Boolean), last = tail[tail.length - 1] || first;
     const minor = tail.some(c => c.pc === rel && /^-/.test(c.q)) || (last.pc === rel && !/^\^/.test(last.q));
-    const tempo = Number(lead.tempo) >= 40 && Number(lead.tempo) <= 320 ? Math.round(lead.tempo) : 140;
-    const feel = lead.feel === 1 ? 1 : lead.feel === 2 ? 2 : 0;
+    const t0 = Number(opts.tempo) || Number(lead.tempo), tempo = t0 >= 40 && t0 <= 320 ? Math.round(t0) : 140;
+    const f0 = opts.feel ?? lead.feel, feel = f0 === 1 ? 1 : [2, 6, 7].includes(f0) ? 2 : 0;   /* samba, even 8ths: the bossa's straight 8ths */
     return { title: lead.title, composer: lead.composer || '', key: minor ? (tonic + 9) % 12 : tonic, minor, chart, tempo,
-      style: feel, melody: encodeMelody(kept, pickup), source: lead.id || lead.book || 'jazzbook', op1: false,
+      style: feel, ...(kept.length ? { melody: encodeMelody(kept, pickup) } : {}), source: lead.id || lead.book || 'jazzbook', op1: false,
       warnings: lead.problems && lead.problems.length ? [`${lead.problems.length} bars may be misread`] : [] };
+  }
+  /* the songbook text, the same as the companion page's songbookText (Jazz Band.html; tests/melody.test.cjs keeps the
+   * two equal): "TITLE;key;minor;feel;chart;tempo[;original tempo[;melody]]" a song, then "@SET|i j k" lines.
+   * songs: [{title, key, minor, ballad (0/1/2 or bool), chart, tempo, practice?, melody?}], sets: [{name, items}] */
+  function bookTitle(t) { return String(t).toUpperCase().replace(/[^A-Z0-9 #/+\-.:]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'UNTITLED'; }
+  function bookSetName(t, i) { return String(t).toUpperCase().replace(/[^A-Z0-9 #/+\-.:]/g, '').replace(/\s+/g, ' ').trim().slice(0, 24) || `SET ${i + 1}`; }
+  function bookTempos(s) {
+    const t = Math.min(320, Math.max(40, Math.round(Number(s.tempo) || 140))), p = Math.round(Number(s.practice));
+    return Number.isFinite(p) && p >= 40 && p <= 320 && p !== t ? [p, t] : [t];
+  }
+  function songbookText(songs, sets = []) {
+    const lines = sets.filter(x => x.items.length).slice(0, 16).map((x, i) => `@${bookSetName(x.name, i)}|${x.items.join(' ')}\n`).join('');
+    return songs.map(s => {
+      const mel = typeof s.melody === 'string' && /^[A-Za-z0-9_-]+$/.test(s.melody) ? s.melody : '', tempos = bookTempos(s);
+      return [bookTitle(s.title), ((s.key % 12) + 12) % 12, s.minor ? 1 : 0, s.ballad === 2 ? 2 : s.ballad ? 1 : 0,
+        String(s.chart).replace(/[\r\n;]+/g, ' ').replace(/\s+/g, ' ').trim(), ...tempos,
+        ...(mel ? [...(tempos.length < 2 ? [tempos[0]] : []), mel] : [])].join(';');
+    }).join('\n') + '\n' + lines;
+  }
+  const USB_BOOK_MAX = 98304;
+  /* songs (as leadToSong / the library makes them) -> the jbsongs.op1p file to send, and its size */
+  function buildUsbSongbook(songs, sets = []) {
+    if (!songs.length || songs.length > 127) throw Error('A songbook holds 1–127 songs');
+    const text = new TextEncoder().encode(songbookText(songs.map(s => ({ ...s, ballad: s.ballad ?? s.style })), sets));
+    if (text.length > USB_BOOK_MAX) throw Error(`The songbook is ${text.length.toLocaleString()} bytes; the OP-1 takes ${USB_BOOK_MAX.toLocaleString()}. Melodies take room: remove some songs.`);
+    return { file: buildSongsPlugin(text, songs.length), bytes: text.length, capacity: USB_BOOK_MAX, count: songs.length, melodies: songs.filter(s => s.melody).length };
   }
   function fnv1a(bytes) { let h = 0x811c9dc5; for (const b of bytes) h = Math.imul(h ^ b, 16777619) >>> 0; return h >>> 0; }
   function b64(s) {
@@ -470,6 +500,6 @@ var JazzCompanion = (() => {
       } finally { this.busy = false; }
     }
   }
-  return { leadToSong, encodeMelody, decodeMelody, leadUnroll, MEL_PAIR, DATA_CHUNK, SOUND_PACKS, MEM_CAP, OP1R_MEM, pluginMem, planMemory, buildSongsPlugin, validateAnyPlugin, PLUGIN_KINDS, fnv1a, u32, join, crc32, pack7, unpack7, message, reply, validatePlugin, validateSongs, readLibrary, mergeSongs, Updater };
+  return { leadToSong, songbookText, buildUsbSongbook, USB_BOOK_MAX, encodeMelody, decodeMelody, leadUnroll, MEL_PAIR, DATA_CHUNK, SOUND_PACKS, MEM_CAP, OP1R_MEM, pluginMem, planMemory, buildSongsPlugin, validateAnyPlugin, PLUGIN_KINDS, fnv1a, u32, join, crc32, pack7, unpack7, message, reply, validatePlugin, validateSongs, readLibrary, mergeSongs, Updater };
 })();
 if (typeof module !== 'undefined') module.exports = JazzCompanion;
