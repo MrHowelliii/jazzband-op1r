@@ -18,8 +18,8 @@ static void use_chart(jb_t *e) { if (chart_now) { int n = 0; while (chart_now[n]
 typedef struct { int ev, notes, maxev, lo, hi, offbeat, tripl, empty_bars, chrom, prev, maxtick, onbeats, swung, toms, perc; uint32_t hash; } stat_t;
 static const char *FEEL[3] = {"swing", "ballad", "bossa"};
 static stat_t gen_stats(int inst, int st, int feel, int bars) {
-    jb_t *e = &S[1]; stat_t r = {0, 0, 0, 127, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 2166136261u};
-    FX_jazzband.init(1); use_chart(e); e->rng = 12345u;
+    jb_t *e = &S[0]; stat_t r = {0, 0, 0, 127, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 2166136261u};
+    FX_jazzband.init(2); use_chart(e); e->rng = 12345u;
     for (int i = 0; i < 4; i++) e->sty[i] = 0;
     e->sty[inst] = (uint8_t)st; e->ballad = feel == 1; e->bossa = feel == 2; e->state = ST_PLAY; e->bass_last = 38;
     for (int b = 0; b < bars; b++) {
@@ -46,12 +46,12 @@ static long bar_min, bar_max;
 static long render(int st, int feel, int bars, int bpm, const char *wav_path, int *peak, double *rms, int *maxv) {
     op1_beat_t *bc = host_beat();
     bc->len = (int32_t)((2646000LL * 16384) / bpm); bc->next = 0; bc->step = 0;
-    FX_jazzband.init(2); use_chart(&S[2]);
+    FX_jazzband.init(2); use_chart(&S[0]);
     for (int i = 0; i < 8; i++) host_sw[2][i] = 0;
     for (int i = 0; i < 4; i++) host_sw[2][i] = LVL_DEFAULT[i];
     { int16_t l[64] = {0}, r[64] = {0}; FX_jazzband.render_stereo(2, l, r, knobs); }   /* first block: the knob baselines */
-    for (int i = 0; i < 4; i++) S[2].sty[i] = (uint8_t)(st % NPLAY[i]);   /* 1.5: the lineup is a SETUP BAND value */
-    S[2].ballad = feel == 1; S[2].bossa = feel == 2;
+    for (int i = 0; i < 4; i++) S[0].sty[i] = (uint8_t)(st % NPLAY[i]);   /* 1.5: the lineup is a SETUP BAND value */
+    S[0].ballad = feel == 1; S[0].bossa = feel == 2;
     knobs[7] = (int16_t)(knobs[7] ^ (int16_t)0x8000);           /* red push: play */
     FILE *w = wav_path ? fopen(wav_path, "wb") : 0;
     if (w) { static const char h[44] = {0}; fwrite(h, 1, 44, w); }
@@ -59,14 +59,14 @@ static long render(int st, int feel, int bars, int bpm, const char *wav_path, in
     long blocks = (long)((nb * 60.0 / bpm * 44100 / 64) * (bars + 1)), clipped = 0; double en = 0; *peak = 0; *maxv = 0;
     int last_bar = -1; long bar_start = -1; bar_min = 1 << 30; bar_max = 0;
     for (long b = 0; b < blocks; b++) {
-        if (S[2].state == ST_PLAY && S[2].bar != last_bar) {
+        if (S[0].state == ST_PLAY && S[0].bar != last_bar) {
             if (bar_start >= 0) { long d = b - bar_start; if (d < bar_min) bar_min = d; if (d > bar_max) bar_max = d; }
-            bar_start = b; last_bar = S[2].bar;
+            bar_start = b; last_bar = S[0].bar;
         }
         int16_t l[64] = {0}, r[64] = {0};
         FX_jazzband.render_stereo(2, l, r, knobs);
         bc->next -= OP1_FX_BLOCK << 14; if (bc->next < 0) bc->next += bc->len;
-        int act = 0; for (int i = 0; i < JB_VOICES; i++) act += S[2].v[i].active; if (act > *maxv) *maxv = act;
+        int act = 0; for (int i = 0; i < JB_VOICES; i++) act += S[0].v[i].active; if (act > *maxv) *maxv = act;
         for (int n = 0; n < 64; n++) {
             int a = abs(l[n]) > abs(r[n]) ? abs(l[n]) : abs(r[n]); if (a > *peak) *peak = a; if (a >= 32767) clipped++;
             en += (double)l[n] * l[n] + (double)r[n] * r[n];
@@ -80,7 +80,7 @@ static long render(int st, int feel, int bars, int bpm, const char *wav_path, in
         fwrite(&pcm, 2, 1, w); fwrite(&ch, 2, 1, w); fwrite(&sr, 4, 1, w); fwrite(&br, 4, 1, w); fwrite(&ba, 2, 1, w);
         fwrite(&bits, 2, 1, w); fwrite("data", 1, 4, w); fwrite(&data, 4, 1, w); fclose(w);
     }
-    stop(&S[2]);
+    stop(&S[0]);
     *rms = sqrt(en / (2.0 * blocks * 64)) / 32768;
     return clipped;
 }
@@ -142,7 +142,7 @@ int main(void) {
     }
     /* 3/4 */
     chart_now = WALTZ;
-    { jb_t *e = &S[1]; FX_jazzband.init(1); use_chart(e);
+    { jb_t *e = &S[0]; FX_jazzband.init(2); use_chart(e);
       CHECK(e->nb == 3 && e->tpbar == 36 && e->nbars == 16 && ceq(e->bars[13].beat[0], (chord_t){7, Q_DOM7}) && ceq(e->bars[13].beat[2], (chord_t){0, Q_MIN7}),
             "T34 chart: 3 beats a bar, 36 ticks, 16 bars, bar 14 = G7 (2 beats) C-7 (1 beat)"); }
     for (int inst = 0; inst < 4; inst++) for (int st = 0; st < NPLAY[inst]; st++) for (int bal = 0; bal < 3; bal++) {

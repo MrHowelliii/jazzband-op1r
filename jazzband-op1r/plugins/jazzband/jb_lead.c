@@ -104,7 +104,7 @@ static void jl_note_on(jb_t *e, int note, int vel, int wait, int len_samples, in
 
 /* the band's tick (jazzband.c do_tick): the notes inside it */
 static void jl_tick(jb_t *e, int32_t bpt_q8) {
-    if (e != &S[OP1_FX_MASTER] || !JL.notes) return;
+    if (e != &S[0] || !JL.notes) return;
     if (JL.level <= 0 && !(JL_WANT_NOTES)) return;
     const jl_note_t *a = 0; int n = 0;
     if (e->state == ST_COUNT) { a = JL.pick; n = JL.npick; }
@@ -130,7 +130,7 @@ static void jl_tick(jb_t *e, int32_t bpt_q8) {
 
 /* one block into the band bus (jazzband.c band_block); returns 1 while a voice sounds */
 static int jl_render(jb_t *e, int32_t *L, int32_t *R) {
-    if (e != &S[OP1_FX_MASTER]) return 0;
+    if (e != &S[0]) return 0;
     /* the web build's float lead was 0.62 (left) and 0.5 (right) of full scale x level; on the bus that is
      * x 1.1287 before the band's 0.6 and its volume (30000 on the web) */
     int32_t gl = (JL.level * 36987) >> 15, gr = (gl * 26425) >> 15;

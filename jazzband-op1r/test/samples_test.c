@@ -68,7 +68,7 @@ int main(void) {
     FX_jazzband.init(2);
     SCREEN_jazzband.init(0);
     CHECK(host_shift_regs == 7, "screen init registers 7 Shift words (%d)", host_shift_regs);
-    jb_t *e = &S[2];
+    jb_t *e = &S[0];
     char t[64];
 
     /* empty slots: built-in songs, synth fallback */

@@ -162,7 +162,11 @@ enum { CV_NAMES, CV_NUMBERS, CV_MELODY, CV_N };
 #define SH_TAP_BLOCKS  172                      /* a Shift tap: released within 0.25 s, no knob turned; held longer (or
                                                  * turning), the mixer overlay shows and the release is not a tap */
 static int16_t TADJ[130];                     /* index: song (128 book songs at most, or the 2 built-in) */      /* tempo turned on the OP-1, per song (0: none); until the OP-1 restarts */
-static jb_t S[3];
+/* one band (it was one per FX position: 2 x 21 KB that never played). It plays at the FX position that started it
+ * last; Jazz Band at another position at the same time passes its sound through and says where the band is. */
+static jb_t S[1];
+static int jb_owner = OP1_FX_MASTER;
+static volatile int jb_mlive;                  /* > 0 while the master FX runs Jazz Band (set each master block) */
 
 /* ------------------------------------------------------------- helpers */
 
@@ -458,7 +462,8 @@ static int32_t pk_next(voice_t *v) {
 }
 
 /* songbook: "JBSB" v1, u32 length, text, fnv32. Text: one song per line: TITLE;key;minor;ballad;chart */
-#define BOOK_MAX 65536
+#define BOOK_MAX 16384                 /* the slot 5 songbook (copied out of the sample): 16 KB. The USB songbook
+                                        * (jbsongs, up to 96 KB) is read in place and needs no copy */
 #define BOOK_SONGS 128
 /* The songbook comes from, in this order: jbsongs (a data plugin the companion sends over USB, found once at boot),
  * the slot 5 sample, the 2 built-in songs. jbsongs layout: plugins/jbsongs/jbsongs.h (kept identical here). */
@@ -2131,7 +2136,7 @@ static int mel_sw(int x, int mid) {                      /* x: 48ths from a bar 
     return beat * 48 + (f <= 24 ? f * mid / 24 : mid + (f - 24) * (48 - mid) / 24);
 }
 static void mel_swing(jb_t *e) {
-    if (e != &S[OP1_FX_MASTER]) return;
+    if (e != &S[0]) return;
     int bpm = e->bpm ? e->bpm : 140, mid = e->bossa ? 24 : bpm > 220 ? 29 : bpm < 90 ? 30 : 32;
     int barU = e->nb * 12, n = 0, np = 0, nw = melw_n;
     for (int i = 0; i < nw; i++) {
@@ -2149,13 +2154,13 @@ static void mel_swing(jb_t *e) {
     jl_set(MELJ, n, MELP, np);
 }
 static void lead_apply(jb_t *e) {                       /* the MELODY settings and the MIX row -> jb_lead.c */
-    if (e != &S[OP1_FX_MASTER]) return;
+    if (e != &S[0]) return;
     int last = e->choruses > 32 ? 32 : e->choruses;
     JL.mask = e->lmode ? 0xFFFFFFFFu : 1u | (last > 1 ? 1u << (last - 1) : 0u);   /* head in (and out, with a chorus count) */
     jl_sound(LEAD_SOUND[e->lsound & 3], (e->imute >> 4) & 1 ? 0 : e->lpct * 260, e->loct);
 }
 static void mel_load(jb_t *e) {                         /* the song loaded: its melody, if its line has one */
-    if (e != &S[OP1_FX_MASTER]) return;
+    if (e != &S[0]) return;
     int n = 0;
     if (B.ok && e->song >= 0 && e->song < B.n) {
         const char *p = B.bt + B.line[e->song], *end = line_end(p), *f;
@@ -2243,7 +2248,7 @@ static void stop(jb_t *e) {
     apply_key(e);                                        /* stopped: a queued key takes effect now */
     for (int i = 0; i < JB_VOICES; i++) if (e->v[i].active) { e->v[i].len = 0; e->v[i].rel = JB_REL_STOP; }
 #ifdef JB_LEAD
-    if (e == &S[OP1_FX_MASTER]) jl_release();           /* the melody lets go too */
+    if (e == &S[0]) jl_release();           /* the melody lets go too */
 #endif
 }
 
@@ -2277,7 +2282,9 @@ static void read_shift(jb_t *e, int pos) {
 }
 
 static void jb_init(int pos) {
-    jb_t *e = &S[pos % 3];
+    jb_t *e = &S[0];
+    if (pos % 3 != OP1_FX_MASTER && jb_mlive) return;   /* the master's band keeps playing: this one passes through */
+    jb_owner = pos % 3;
     for (int i = 0; i < JB_VOICES; i++) e->v[i].active = 0;
     e->rng = 0x9E3779B9u ^ (uint32_t)(pos * 7919); e->nz = 22222u;
     e->state = e->s_state = ST_STOP; e->latch_prev = 0;
@@ -2447,7 +2454,7 @@ static int has_melody(void) {                         /* the song loaded has a m
 static int next_view(int v) { v = (v + 1) % CV_N; return v == CV_MELODY && !has_melody() ? CV_NAMES : v; }
 static uint32_t scan_clock;
 static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
-    jb_t *e = &S[pos % 3];
+    jb_t *e = &S[0];
     int32_t Gb[OP1_FX_BLOCK];
     for (int n = 0; n < OP1_FX_BLOCK; n++) L[n] = R[n] = Gb[n] = 0;
 
@@ -2656,28 +2663,32 @@ static int32_t softclip(int32_t u) {
 }
 
 static void jb_render_stereo(int pos, int16_t *l, int16_t *r, const int16_t *p) {
+    jb_mlive = 64;
+    if (pos % 3 != jb_owner) return;                    /* only after the master's init: it takes the band back */
     int32_t L[OP1_FX_BLOCK], R[OP1_FX_BLOCK];
     band_block(pos, p, L, R);
-    int32_t vol = S[pos % 3].s_muted ? 0 : op1_fx_param_q15(p, 1);
-    int32_t from = S[pos % 3].band_gain;
+    int32_t vol = S[0].s_muted ? 0 : op1_fx_param_q15(p, 1);
+    int32_t from = S[0].band_gain;
     for (int n = 0; n < OP1_FX_BLOCK; n++) {
         int32_t gain = from + ((vol - from) * (n + 1)) / OP1_FX_BLOCK;
         int32_t bl = softclip((clampbus(L[n]) * 19661) >> 15), br = softclip((clampbus(R[n]) * 19661) >> 15);
         l[n] = op1_sat16(l[n] + ((bl * gain) >> 15));
         r[n] = op1_sat16(r[n] + ((br * gain) >> 15));
     }
-    S[pos % 3].band_gain = vol;
+    S[0].band_gain = vol;
 }
 static void jb_render(int pos, int16_t *buf, const int16_t *p) {     /* synth / drum FX slots: mono */
+    if (jb_mlive) jb_mlive--;
+    if (pos % 3 != jb_owner) { if (jb_mlive) return; jb_init(pos); }   /* the master stopped running it: this one plays */
     int32_t L[OP1_FX_BLOCK], R[OP1_FX_BLOCK];
     band_block(pos, p, L, R);
-    int32_t vol = S[pos % 3].s_muted ? 0 : op1_fx_param_q15(p, 1);
-    int32_t from = S[pos % 3].band_gain;
+    int32_t vol = S[0].s_muted ? 0 : op1_fx_param_q15(p, 1);
+    int32_t from = S[0].band_gain;
     for (int n = 0; n < OP1_FX_BLOCK; n++) {
         int32_t gain = from + ((vol - from) * (n + 1)) / OP1_FX_BLOCK;
         buf[n] = op1_sat16(buf[n] + ((softclip((clampbus((L[n] + R[n]) >> 1) * 19661) >> 15) * gain) >> 15));
     }
-    S[pos % 3].band_gain = vol;
+    S[0].band_gain = vol;
 }
 
 const op1_fx_t FX_jazzband = { jb_init, jb_render,
@@ -3299,7 +3310,12 @@ static void jb_screen_update(void *scr, int dt) {
     op1_screen_draw(scr, dt);
     void *r = op1_raster();
     int pos = op1_fx_screen_pos() % 3;
-    const jb_t *e = &S[pos];
+    const jb_t *e = &S[0];
+    if (pos != jb_owner) {                               /* Jazz Band here too, but the band is playing elsewhere */
+        jb_text_n(r, OP1_Q10(40), OP1_Q10(70), 1229, "JAZZ BAND IS PLAYING", 20, 1229, C_WHITE);
+        jb_text_n(r, OP1_Q10(40), OP1_Q10(86), 1229, jb_owner == OP1_FX_MASTER ? "ON THE MASTER FX" : "ON ANOTHER FX", jb_owner == OP1_FX_MASTER ? 16 : 13, 1229, C_GREY);
+        return;
+    }
     if (e->s_mixshow && e->screen != SCR_MIX) { draw_mix(r, e, 0); return; }   /* Shift held: the mixer */
     switch (e->screen) {
     case SCR_MIX: draw_mix(r, e, 1); break;

@@ -26,7 +26,7 @@ about 0.35 MB more plugin memory.
 
 **Add songs → Jazzbook lead sheets** (or drop a jazzbook `leads/*.json`) brings in lead sheets with their melody (♪).
 Send them to the OP-1 like any song: on the PLAY screen, blue press to **MELODY** shows it on a staff that scrolls as
-the band plays, and the band plays the head. A songbook with melodies is bigger: over 64 KB it goes over USB only.
+the band plays, and the band plays the head. A songbook with melodies is bigger: over 16 KB it goes over USB only.
 Details: `jazzband-op1r/README.md`.
 
 ## Plugin navigation (next): five screens, a Shift tap between them

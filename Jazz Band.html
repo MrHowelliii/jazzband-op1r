@@ -1100,12 +1100,12 @@ var OPD = (function () {
         ...(mel ? [...(tempos.length < 2 ? [tempos[0]] : []), mel] : [])].join(';');
     }).join('\n') + '\n' + lines;
   }
-  const USB_BOOK_MAX = 98304, DISK_BOOK_MAX = Math.min(65536, Math.floor((MAX_SAMPLES - 16) / 4) - 13);
+  const USB_BOOK_MAX = 98304, DISK_BOOK_MAX = Math.min(16384, Math.floor((MAX_SAMPLES - 16) / 4) - 13);
   function buildSongbook(songs, sets = []) {
     if (!songs.length || songs.length > 127) throw new Error('select 1–127 songs');
     const text = new TextEncoder().encode(songbookText(songs, sets));
     if (text.length > USB_BOOK_MAX) throw new Error(`songbook too big: ${text.length.toLocaleString()} bytes (the OP-1 takes ${USB_BOOK_MAX.toLocaleString()}). Melodies take room: remove some songs.`);
-    let samples = null;                                 // disk mode (synth slot 5): 64 KB at most
+    let samples = null;                                 // disk mode (synth slot 5): 16 KB at most (the plugin copies it)
     if (text.length <= DISK_BOOK_MAX) { const s = encodeStream(withChecksum([74, 66, 83, 66, 1, ...u32le(text.length), ...text])); if (s.length <= MAX_SAMPLES) samples = s; }
     return { samples, text, bytes: text.length, count: songs.length, sets: sets.filter(x => x.items.length).slice(0, 16).length, capacity: USB_BOOK_MAX,
       melodies: songs.filter(s => s.melody).length };
@@ -2010,7 +2010,7 @@ $('libraryBackup').onclick = () => download(JSON.stringify({format:'jazzband-lib
 $('librarySearch').oninput = renderLib;
 $('libraryAll').onclick = () => { if (songs.length > 127) { $('sbMsg').textContent = 'Your library has more than 127 songs. Add songs individually to make a smaller songbook.'; return; } songs.forEach(s => s.op1 = true); libraryChanged(); };
 $('libraryNone').onclick = () => { songs.forEach(s => s.op1 = false); libraryChanged(); };
-const DISK_TOO_BIG = 'This songbook is bigger than disk mode takes (64 KB; melodies take room). Send it over USB instead.';
+const DISK_TOO_BIG = 'This songbook is bigger than disk mode takes (16 KB, about 40 charts without melodies). Send it over USB instead.';
 $('sbBuild').onclick = () => {
   try {
     const b = selectedBook(); if (!b.samples) throw Error(DISK_TOO_BIG);
