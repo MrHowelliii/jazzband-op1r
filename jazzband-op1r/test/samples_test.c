@@ -122,7 +122,7 @@ int main(void) {
     host_lines_n = 0; SCREEN_jazzband.update(0, 16);
     CHECK(host_lines_n > 50 && host_missing_glyphs == 0, "Shift screen (the mixer) draws %d lines", host_lines_n);
     host_shift = 0;
-    e->screen = SCR_SETUP; e->scat = SC_BAND; e->srow = 6; host_lines_n = 0; SCREEN_jazzband.update(0, 16);
+    e->screen = SCR_BAND; e->brow = 2; host_lines_n = 0; SCREEN_jazzband.update(0, 16);
     CHECK(host_lines_n > 50 && host_missing_glyphs == 0, "SETUP BAND (sounds) draws %d lines", host_lines_n);
     frame("setup band: piano sound");
     e->screen = SCR_PLAY; e->scat = -1; e->srow = 0;
@@ -135,7 +135,7 @@ int main(void) {
     CHECK(e->state == ST_PLAY, "band plays with samples (bar %d, %d voices)", e->bar + 1, busy);
     /* slot cleared while playing: falls back without a crash */
     host_sb[5] = 0; run(400, w, &nfr);
-    e->screen = SCR_SETUP; e->scat = SC_BAND; e->srow = 6; frame("setup band: slot 6 emptied"); e->screen = SCR_PLAY;
+    e->screen = SCR_BAND; e->brow = 2; frame("setup band: slot 6 emptied"); e->screen = SCR_PLAY;
     CHECK(!IS[0].ok && src_of(e, I_PIANO) == SRC_SYNTH_A, "piano slot emptied while playing: synth A takes over");
     stop(e); run(300, w, &nfr);
     uint32_t data = (uint32_t)nfr * 4, sr = 44100, br = sr * 4, riff = 36 + data, fmt = 16; uint16_t pcm = 1, ch = 2, ba = 4, bits = 16;

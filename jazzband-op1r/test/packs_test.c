@@ -193,7 +193,7 @@ int main(int argc, char **argv) {
               D[d].file, D[d].waltz ? "waltz" : D[d].ballad == 2 ? "bossa" : "swing", D[d].ballad == 1 ? "ballad" : "", st + 1, rms, peak, maxv);
     }
     /* the players screen names the sound pack */
-    { FILE *fr = fopen("out/packs_frames.txt", "w"); e->screen = SCR_SETUP; e->scat = SC_BAND; e->srow = 2; host_lines_n = 0; SCREEN_jazzband.update(0, 16);
+    { FILE *fr = fopen("out/packs_frames.txt", "w"); e->screen = SCR_BAND; e->brow = 1; host_lines_n = 0; SCREEN_jazzband.update(0, 16);
       fprintf(fr, "F setup band with packs\n");
       for (int i = 0; i < host_lines_n && i < 4096; i++) { host_line_t *l = &host_line_log[i]; fprintf(fr, "%d %d %d %d %d %08x\n", l->x0, l->y0, l->x1, l->y1, l->w, l->rgba); }
       e->screen = SCR_PLAY; fclose(fr);

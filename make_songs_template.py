@@ -19,7 +19,7 @@ img = bin_off + 76
 e = img + entry_off
 assert struct.unpack_from('<2I', f, e + 16) == (0x534A424A, 0x31474E4F), 'entry magic'
 fields = e + 24                                  # len, sum, count, text
-text, MAX = fields + 12, 65536
+text, MAX = fields + 12, 98304          # jbsongs.h JBS_MAX
 assert text + MAX <= img + image_size and not any(f[fields:text + MAX])
 r0 = img + image_size
 for i in range(n_relocs):

@@ -8,7 +8,7 @@
 #include <stdint.h>
 #define JBS_MAGIC0 0x534A424Au     /* "JBJS" */
 #define JBS_MAGIC1 0x31474E4Fu     /* "ONG1" */
-#define JBS_MAX    65536
+#define JBS_MAX    98304      /* 96 KB: charts and melodies (jazzband.c JBS_MAX) */
 /* a signature inside op1_fx_t itself, so a finder reads past an FX's op1_fx_t only when it is jbsongs: the four knob
  * press bytes are stepped knobs (OP1_FX_STEPS, harmless: jbsongs ignores its knobs) spelling "JBSG" + 0x80 */
 #define JBS_PRESS  { 0xCA, 0xC2, 0xD3, 0xC7 }
