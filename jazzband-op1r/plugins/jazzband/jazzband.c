@@ -114,6 +114,9 @@ typedef struct {
     int32_t b1l, b1b, b2l, b2b, blp;   /* guitar body filters */
     volatile int s_state, s_bar, s_beat, s_transpose, s_song, s_volume, s_muted, s_cursor, s_pend, s_bpm, s_op1bpm10, s_sync,
                  s_view, s_row, s_set, s_spos, s_shift, s_kind, s_chorus, s_pass, s_ending;
+    volatile int32_t s_mpos;           /* the staff: the tick playing, in 12ths from bar 1 (the count-in: below the first
+                                        * bar), or MPOS_HOLD off the chart. One word, so the screen never pairs a new
+                                        * tick with the old bar */
     /* 1.2: blue key / tempo, settings page, loops, choruses, endings, turnarounds */
     int key_off, bprev, blue_prev, bmode;      /* blue: key offset (relative clicks), its last step, push flag, 0 key / 1 tempo */
     int orig_bpm;                              /* the chart's own tempo (songbook field 6, else 5) */
@@ -142,10 +145,11 @@ typedef struct {
     int s_mixshow;                             /* the screen: Shift held long enough (or turning): the mixer overlay */
     int mrow, brow, imute;                     /* MIX: its row; BAND: its row; parts muted on MIX (bit i; 4: melody) */
     int mtrim[4];                              /* MIX: red's trim on each band part's Shift level, in shown % points */
-    int lmode, lsound, loct, lpct;             /* the melody: 0 head in and out / 1 every chorus; HORN VIBES PIANO GUITAR;
+    int lmode, loct, lpct;                     /* the melody (the piano plays it): 0 head in and out / 1 every chorus;
                                                 * octave -1..1; level in % (MIX) */
 } jb_t;
 enum { BK_CHART, BK_TAG, BK_FINAL, BK_HOLD, BK_END, BK_INTRO };
+#define MPOS_HOLD ((int32_t)0x40000000)
 enum { IN_COUNT, IN_LAST4, IN_TURN, IN_N };        /* intro: the count-in, the last 4 bars, I-VI-II-V twice */
 enum { KS_OFF, KS_UP, KS_DOWN, KS_FOURTHS, KS_N };
 enum { TA_OFF, TA_IIV, TA_IIIVIIIV, TA_N };
@@ -2112,7 +2116,6 @@ static const uint8_t MEL_PAIR[63][2] = {
     {0, 96}, {24, 12}, {0, 78}, {24, 6}, {0, 1}, {18, 12}, {12, 18}, {12, 9}, {0, 15}, {0, 66}, {0, 28}, {36, 12},
     {30, 6}, {18, 18}, {0, 32}, {0, 90}, {0, 21}, {0, 33}, {36, 6}, {0, 10}, {24, 36}, {12, 8}, {42, 6}, {6, 24},
     {24, 18}, {0, 14}, {48, 12}, {8, 8}, {0, 27}, {48, 6}, {0, 22}, {12, 48}, {24, 24}, {4, 4}, {48, 24}, {24, 8}, {0, 13}};
-static const uint8_t LEAD_SOUND[4] = {0, 3, 1, 2};       /* SETTINGS MELODY SOUND: horn, vibes, piano, guitar (jb_lead.c) */
 static int mel_digit(char c) {
     return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52
          : c == '-' ? 62 : c == '_' ? 63 : -1;
@@ -2157,7 +2160,7 @@ static void lead_apply(jb_t *e) {                       /* the MELODY settings a
     if (e != &S[0]) return;
     int last = e->choruses > 32 ? 32 : e->choruses;
     JL.mask = e->lmode ? 0xFFFFFFFFu : 1u | (last > 1 ? 1u << (last - 1) : 0u);   /* head in (and out, with a chorus count) */
-    jl_sound(LEAD_SOUND[e->lsound & 3], (e->imute >> 4) & 1 ? 0 : e->lpct * 260, e->loct);
+    jl_sound(1, (e->imute >> 4) & 1 ? 0 : e->lpct * 260, e->loct);
 }
 static void mel_load(jb_t *e) {                         /* the song loaded: its melody, if its line has one */
     if (e != &S[0]) return;
@@ -2196,6 +2199,8 @@ static void mel_load(jb_t *e) {                         /* the song loaded: its 
 static void stop(jb_t *e);
 static void clear_pend(jb_t *e) { if (e->pend >= 0) { e->pend = -1; e->s_pend = -1; if (e->row > 0) e->row--; } }   /* the CANCEL QUEUE row goes */
 static void do_tick(jb_t *e, int32_t blocks_per_tick_q8) {
+    e->s_mpos = e->state == ST_COUNT ? (e->bar - 1) * e->tpbar + e->tick
+              : e->kind == BK_CHART ? e->bar * e->tpbar + e->tick : MPOS_HOLD;
     if (e->tick == 0) gen_bar(e);
     e->strum_n = 0;
     if (e->tick % JB_TPB == 0) { e->s_beat = e->tick / JB_TPB; e->s_bar = e->bar; e->s_state = e->state; }
@@ -2305,7 +2310,7 @@ static void jb_init(int pos) {
     e->sview = 0; e->srow = 0; e->sedit = 0; e->green_prev = -1; e->mute_inv = 0;
     e->screen = SCR_PLAY; e->cview = CV_NAMES; e->bm = 0; e->bm_row = 0; e->scat = -1;
     e->sh_blocks = -1; e->sh_moved = 0; e->s_mixshow = 0; e->mrow = 0; e->brow = 0; e->imute = 0;
-    e->lmode = 0; e->lsound = 0; e->loct = 0; e->lpct = 100;
+    e->lmode = 0; e->loct = 0; e->lpct = 100;
     for (int i = 0; i < 4; i++) e->mtrim[i] = 0;
     e->red_prev = -1; e->rprev = -1; e->bidx_prev = -1; e->key_pend = 0; e->key_tgt = 0; e->kmsg = 0;
     e->loaded = 0; e->band_init = 0; e->ballad = 0; e->bossa = 0; e->ppat = 0;
@@ -2388,13 +2393,13 @@ static void songs_press(jb_t *e, int playing) {
 /* ---- SETUP: categories, then rows. White turns pick a row, red turns change its value, white press opens / acts. */
 enum { SC_PRACTICE, SC_ARRANGE, SC_MELODY, SC_SONG, SC_N };   /* SETTINGS (1.6: BAND is a screen of its own) */
 enum { R_BACK, R_LOOP, R_FROM, R_TO, R_KSTEP, R_CHORUS, R_FEEL, R_INTRO, R_TURN, R_END,
-       R_DPLAY, R_BPLAY, R_PPLAY, R_GPLAY, R_RKEY, R_RTEMPO, R_LPLAY, R_LSOUND, R_LOCT, R_N };
+       R_DPLAY, R_BPLAY, R_PPLAY, R_GPLAY, R_RKEY, R_RTEMPO, R_LPLAY, R_LOCT, R_N };
 static const uint8_t SC_ROWS[SC_N][9] = {
     {R_BACK, R_LOOP, R_FROM, R_TO, R_KSTEP, R_CHORUS},
     {R_BACK, R_FEEL, R_INTRO, R_TURN, R_END},
-    {R_BACK, R_LPLAY, R_LSOUND, R_LOCT},
+    {R_BACK, R_LPLAY, R_LOCT},
     {R_BACK, R_RKEY, R_RTEMPO}};
-static const uint8_t SC_NROWS[SC_N] = {6, 5, 4, 3};
+static const uint8_t SC_NROWS[SC_N] = {6, 5, 3, 3};
 static int setup_rows(int c) { return c >= 0 && c < SC_N ? SC_NROWS[c] : 1; }
 static int setup_row(int c, int row) { return c >= 0 && c < SC_N && row >= 0 && row < SC_NROWS[c] ? SC_ROWS[c][row] : R_BACK; }
 static int wrapn(int v, int n) { return ((v % n) + n) % n; }
@@ -2418,10 +2423,9 @@ static int setup_turn_do(jb_t *e, int r, int d) {        /* red turn on a row; r
     case R_TURN:   e->turn = wrapn(e->turn + d, TA_N); return 1;
     case R_END:    e->endtype ^= d & 1; return 1;
     case R_DPLAY: case R_BPLAY: case R_PPLAY: case R_GPLAY: {
-        int i = r - R_DPLAY; e->sty[i] = (uint8_t)wrapn(e->sty[i] + d, NPLAY[i]); return 0;
+        int i = r - R_DPLAY; e->sty[i] = (uint8_t)clampi(e->sty[i] + d, 0, NPLAY[i] - 1); return 0;   /* the list stops at its ends */
     }
     case R_LPLAY:  e->lmode ^= d & 1; return 0;
-    case R_LSOUND: e->lsound = wrapn(e->lsound + d, 4); return 0;
     case R_LOCT:   e->loct = clampi(e->loct + d, -1, 1); return 0;
     }
     return 0;
@@ -2898,9 +2902,9 @@ static void draw_songs(void *r, const jb_t *e) {
 /* SETUP: categories, then rows (BACK first). White picks a row, red turns its value, white press opens or acts. */
 static const char *const SC_NAME[SC_N] = {"PRACTICE", "ARRANGEMENT", "MELODY", "SONG"};
 static const char *const SC_HINT[SC_N] = {"LOOP - BARS - KEY CYCLE - CHORUSES", "FEEL - INTRO - TURNAROUND - ENDING",
-                                          "WHEN IT PLAYS - SOUND - OCTAVE", "RESET KEY AND TEMPO"};
+                                          "WHEN THE PIANO PLAYS IT - OCTAVE", "RESET KEY AND TEMPO"};
 static const char *const R_NAME[R_N] = {"BACK", "LOOP", "LOOP FROM", "LOOP TO", "KEY CYCLE", "CHORUSES", "FEEL", "INTRO",
-    "TURNAROUND", "ENDING", "DRUMS", "BASS", "PIANO", "GUITAR", "RESET KEY", "RESET TEMPO", "PLAYS", "SOUND", "OCTAVE"};
+    "TURNAROUND", "ENDING", "DRUMS", "BASS", "PIANO", "GUITAR", "RESET KEY", "RESET TEMPO", "PLAYS", "OCTAVE"};
 static void bar_range(char *p, int a, int b) { p = sq_num(p, (uint32_t)(a + 1), 1); p = sq_cat(p, "-"); sq_num(p, (uint32_t)(b + 1), 1); }
 static void setup_value(const jb_t *e, int r, char *buf, const uint8_t **col, const char **note) {
     static const char *const KS[KS_N] = {"OFF", "UP 1/2 STEP", "DOWN 1/2 STEP", "UP A 4TH"};
@@ -2945,10 +2949,9 @@ static void setup_value(const jb_t *e, int r, char *buf, const uint8_t **col, co
         sq_cat(p, e->lmode ? "EVERY CHORUS" : "HEAD IN AND OUT");
         *note = e->lmode ? "THE MELODY IN EVERY CHORUS" : "FIRST CHORUS, AND THE LAST WHEN CHORUSES ARE SET";
         break;
-    case R_LSOUND: { static const char *const LS[4] = {"HORN", "VIBES", "PIANO", "GUITAR"}; sq_cat(p, LS[e->lsound & 3]); break; }
     case R_LOCT: sq_cat(p, e->loct < 0 ? "OCTAVE DOWN" : e->loct > 0 ? "OCTAVE UP" : "AS WRITTEN"); if (!e->loct) *col = C_GREY; break;
     }
-    if ((r == R_LPLAY || r == R_LSOUND || r == R_LOCT) && !has_melody()) *note = "THIS SONG HAS NO MELODY IN THE SONGBOOK";
+    if ((r == R_LPLAY || r == R_LOCT) && !has_melody()) *note = "THIS SONG HAS NO MELODY IN THE SONGBOOK";
 }
 static void draw_setup(void *r, const jb_t *e) {
     char buf[48], *p;
@@ -3009,14 +3012,38 @@ static void draw_band(void *r, const jb_t *e) {
     const char *top[4] = {"", vb, "INSTRUMENT", "PLAYER"}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE", "", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }
-/* PLAY's chart views (blue press). NUMBERS: each chord as its degree in the key that plays (1, b2 ... 7; a minor
- * song counts from its minor tonic), the quality as with names. MELODY: the bar's melody notes under its chord. */
-static const char *const DEG[12] = {"1", "b2", "2", "b3", "3", "4", "b5", "5", "b6", "6", "b7", "7"};
+/* PLAY's chart views (blue press). NUMBERS: each chord as a Roman numeral in the key that plays (I, bII ... VII; a
+ * minor song counts from its minor tonic). Capitals for a major third, small numerals for a minor third (ii, iii,
+ * vi), so the quality drops its minus: ii7 V7 IMA7. MELODY: the bar's melody notes under its chord. */
+static const char *const DEG[12] = {"I", "bII", "II", "bIII", "III", "IV", "bV", "V", "bVI", "VI", "bVII", "VII"};
+static const char *const RQUALS[Q_NUM] = {"MA7", "7", "7", "&7", "@7", "6", "6", "7b9", "MA7"};
+/* the numeral, drawn: the font has capitals only. Capitals stand full height with serifs on the I; small ones are
+ * x-height, the i with its dot */
+static int32_t draw_roman(void *r, int32_t x, int32_t y, int32_t s, const char *t, int lower, int32_t w, const uint8_t *c) {
+    int32_t h = s >> 1, top = lower ? y + 5 * h : y, bot = y + 6 * s;
+    for (; *t; t++) {
+        if (*t == 'b') { x = jb_text(r, x, y, s, "b", w, c); continue; }
+        if (*t == 'V') {
+            int32_t a = lower ? 3 * h : 2 * s;
+            sq_line(r, x, top, x + a, bot, w, c); sq_line(r, x + a, bot, x + 2 * a, top, w, c);
+            x += 2 * a + (lower ? 2 * h : 3 * h);
+        } else if (lower) {
+            sq_line(r, x + h, top, x + h, bot, w, c);
+            sq_line(r, x + h, y + s, x + h, y + 3 * h, w, c);                    /* the dot */
+            x += 5 * h;
+        } else {
+            sq_line(r, x + 3 * h, top, x + 3 * h, bot, w, c);
+            sq_line(r, x + h, top, x + 5 * h, top, w, c); sq_line(r, x + h, bot, x + 5 * h, bot, w, c);
+            x += 3 * s;
+        }
+    }
+    return x + h;
+}
 static const char *const CV_NAME[CV_N] = {"NAMES", "NUMBERS", "MELODY"};
 static int32_t draw_cv(void *r, int32_t x, int32_t y, int32_t s, chord_t c, int numbers, int tonic, int32_t w, const uint8_t *col) {
     if (!numbers) return draw_chord(r, x, y, s, c, w, col);
-    x = jb_text(r, x, y, s, DEG[pcof(c.root - tonic)], w, col);
-    return jb_text(r, x + s / 2, y, s / 2, QUALS[c.q], w * 3 / 4, col);
+    x = draw_roman(r, x, y, s, DEG[pcof(c.root - tonic)], thirdq(c.q) == 3, w, col);
+    return jb_text(r, x + s / 2, y, s / 2, RQUALS[c.q], w * 3 / 4, col);
 }
 static void draw_bar_melody(void *r, int32_t x, int32_t y, int32_t xmax, int bar, int tr, const uint8_t *col) {
 #ifdef JB_LEAD
@@ -3056,19 +3083,33 @@ static void st_flat(void *r, int32_t x, int32_t y, const uint8_t *c) {
     sq_line(r, x + OP1_Q10(1), y + OP1_Q10(2), x + OP1_Q10(4), y, 1024, c);
     sq_line(r, x + OP1_Q10(4), y, x + OP1_Q10(1), y - OP1_Q10(1), 1024, c);
 }
+/* where the play line is, in 12ths from bar 1, Q8 (a smooth scroll between the band's ticks). While the band plays
+ * the chart or counts in, the audio thread's s_mpos is the tick sounding and acc / spt the way to the next one. */
+static int32_t st_last = MPOS_HOLD;                      /* the last moving position drawn */
+static int32_t staff_pos8(const jb_t *e, int start_bar) {
+    int state = e->s_state, barU = (e->nb == 3 ? 3 : 4) * 12;
+    if (state == ST_PLAY || state == ST_COUNT) {
+        int32_t p = e->s_mpos, spt = e->spt >> 8, acc = e->acc >> 8;
+        if (p != e->s_mpos) { p = e->s_mpos; acc = 0; }  /* a tick fell between the two reads */
+        if (p != MPOS_HOLD) {
+            int32_t fr = spt > 0 ? (acc << 8) / spt : 0;
+            int32_t pos8 = p * 256 + (fr < 0 ? 0 : fr > 255 ? 255 : fr);
+            if (st_last != MPOS_HOLD && pos8 < st_last && st_last - pos8 < 512) pos8 = st_last;   /* never a step back
+                                                          * inside a tick or two (a tempo change, a late read) */
+            return st_last = pos8;
+        }
+    }
+    st_last = MPOS_HOLD;
+    if (state == ST_COUNT) return (int32_t)(start_bar - 1) * barU * 256;
+    if (state == ST_PLAY) return (int32_t)(e->s_kind == BK_INTRO ? start_bar : e->s_bar) * barU * 256;
+    return (int32_t)(e->bcur >= 0 && e->bcur < e->nbars ? e->bcur : start_bar) * barU * 256;
+}
 static void draw_staff(void *r, const jb_t *e, int start_bar, int tonic, int minor, int tr) {
     static const int8_t SL[12] = {0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6}, FL[12] = {0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6};
     static const int8_t BLACK[12] = {0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0};
     int nb = e->nb == 3 ? 3 : 4, barU = nb * 12, state = e->s_state;
     int maj = minor ? pcof(tonic + 3) : tonic, flats = maj == 5 || maj == 10 || maj == 3 || maj == 8 || maj == 1 || maj == 6;
-    /* where the play line is, in 12ths from bar 1 (Q8 for a smooth scroll between the band's ticks) */
-    int32_t pos8;
-    if (state == ST_PLAY && e->s_kind == BK_CHART) {
-        int32_t spt = e->spt >> 8, acc = e->acc >> 8, fr = spt > 0 ? (acc << 8) / spt : 0;   /* the way to the next tick */
-        pos8 = ((int32_t)(e->s_bar * barU + e->tick) << 8) + (fr < 0 ? 0 : fr > 255 ? 255 : fr);
-    } else if (state == ST_COUNT) pos8 = (int32_t)(start_bar * barU - barU + e->tick) * 256;
-    else if (state == ST_PLAY) pos8 = (int32_t)(e->s_kind == BK_INTRO ? start_bar : e->s_bar) * barU * 256;
-    else pos8 = (int32_t)(e->bcur >= 0 && e->bcur < e->nbars ? e->bcur : start_bar) * barU * 256;
+    int32_t pos8 = staff_pos8(e, start_bar);
     /* x of a time (12ths), Q10 */
     #define SF_XAT(u) st_x((int32_t)(u), pos8)
     for (int k = 0; k < 5; k++) sq_line(r, SF_X0, SF_TOP + k * OP1_Q10(5), SF_X1, SF_TOP + k * OP1_Q10(5), 1024, C_GREY);

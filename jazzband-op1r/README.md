@@ -20,7 +20,7 @@ On the OP-1:
 - **The band plays the melody too**: the head in the first chorus, and in the last when SETTINGS › PRACTICE ›
   CHORUSES is set (head in and out); the choruses between are for solos. 8ths swing (straight in the bossa); triplets
   stay as written; the pickup plays over the count-in.
-- **SETTINGS › MELODY**: PLAYS (head in and out / every chorus), SOUND (horn, vibes, piano, guitar), OCTAVE.
+- **SETTINGS › MELODY**: PLAYS (head in and out / every chorus), OCTAVE. The piano plays the melody (1.6.3: the SOUND row is gone).
 - **MIX**: a fifth row, MELODY. On every row, white press mutes the part and **red turns its level** (5 % a click; for
   drums, bass, piano and guitar it moves the level Shift + turn sets, until restart).
 
@@ -29,7 +29,7 @@ Songbook format: field 7 of a song line is the melody (base64url text, about 2 c
 songs, compiled once each); the companion and the play-along send the smallest that holds the songs, and before
 sending they list what is installed and stop with a message when it would not fit in op1r's 4 MB (op1r would skip a
 plugin at startup, and the OP-1 would keep its old songs). Disk mode (synth slot 5) takes 16 KB. Plugin memory:
-jazzband 157 KB (1.6.2: one band instead of one per FX position, and a 16 KB disk-mode copy: was 250 KB). The horn's CPU use on the OP-1 is not measured yet.
+jazzband 158 KB (1.6.3; 1.6.2: one band instead of one per FX position, and a 16 KB disk-mode copy: was 250 KB). 
 
 ## Next (unreleased): five screens, a Shift tap between them, blue through the song
 
@@ -43,7 +43,7 @@ way between screens: the blue-press switcher is gone.
 
 | Knob | Turn | Push |
 |---|---|---|
-| **Blue** | move through the song: the bar cursor, one bar a step, round from the last bar to the first | the chart view: **NAMES** (C-7 F7) → **NUMBERS** (2-7 5 7, in the key that plays; a minor song counts from its minor tonic) → **MELODY** (the bar's melody notes under its chord) → NAMES |
+| **Blue** | move through the song: the bar cursor, one bar a step, round from the last bar to the first | the chart view: **NAMES** (C-7 F7) → **NUMBERS** (Roman numerals: ii7 V7 IMA7, small for minor chords, in the key that plays; a minor song counts from its minor tonic) → **MELODY** (the bar's melody notes under its chord) → NAMES |
 | Green | band volume | mute |
 | **White** | the key, a semitone a click (stopped: at once; playing: at the next bar, turning back cancels; turns the key cycle off) | the bar menu on blue's bar: START HERE / JUMP NEXT BAR / CANCEL |
 | Red | tempo | play / finish / stop |
@@ -57,7 +57,7 @@ need them), read relative to where it was, so it has end stops: at an end, turn 
 | Screen | White | Red |
 |---|---|---|
 | **MIX** | turn: pick drums, bass, piano or guitar; push: mute / unmute it (MUTED; its level is kept) | transport |
-| **BAND** (was SETUP › BAND) | turn: pick the instrument | turn: its player |
+| **BAND** (was SETUP › BAND) | turn: pick the instrument | turn: its player (the list stops at its first and last player) |
 | **SONGS** | browse; push: select, as before | transport |
 | **SETTINGS** (was SETUP) | PRACTICE, ARRANGEMENT, SONG, as before | values, as before |
 
