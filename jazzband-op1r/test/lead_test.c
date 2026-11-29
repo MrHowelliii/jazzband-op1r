@@ -24,7 +24,7 @@ static long render(long samples) {                     /* appends to BL / BR fro
         int16_t l[64] = {0}, r[64] = {0};
         FX_jazzband.render_stereo(2, l, r, knobs);
         bc->next -= OP1_FX_BLOCK << 14; if (bc->next < 0) bc->next += bc->len;
-        BBAR[ns / 64] = (int8_t)(S[2].state == ST_PLAY && S[2].tick >= 1 ? S[2].bar : -1);   /* once its tick 0 played: the
+        BBAR[ns / 64] = (int8_t)(S[0].state == ST_PLAY && S[0].tick >= 1 ? S[0].bar : -1);   /* once its tick 0 played: the
                                                          * bar number moves one tick before its downbeat sounds */
         memcpy(BL + ns, l, sizeof l); memcpy(BR + ns, r, sizeof r); ns += 64;
     }
@@ -71,7 +71,7 @@ static jl_note_t MEL[] = {
 };
 
 static void stop_and_settle(void) {
-    if (S[2].state != ST_STOP) { red_push(); render(64 * 4); if (S[2].state != ST_STOP) { red_push(); render(64 * 4); } }
+    if (S[0].state != ST_STOP) { red_push(); render(64 * 4); if (S[0].state != ST_STOP) { red_push(); render(64 * 4); } }
     render(44100 * 2);
 }
 static long play_from_top(void) {
@@ -90,7 +90,7 @@ int main(void) {
     knobs[0] = 14894; knobs[1] = 30000;
     for (int i = 0; i < 4; i++) host_knobs[i] = knobs[i];
     FX_jazzband.init(2);
-    jb_t *e = &S[2];
+    jb_t *e = &S[0];
     CHECK(e->nbars == 32, "Autumn Leaves loads (%d bars)", e->nbars);
     jl_set(MEL, (int)(sizeof MEL / sizeof MEL[0]), 0, 0);
     CHECK(JL.first[0] == 0 && JL.first[1] == 1 && JL.first[2] == 5 && JL.first[3] == 6 && JL.first[31] == 6, "notes indexed by bar");

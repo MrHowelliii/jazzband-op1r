@@ -68,7 +68,7 @@ int main(void) {
     host_sine_init(); jb_host_op1_tempo = 0;
     op1_beat_t *bc = host_beat(); bc->len = (int32_t)((2646000LL * 16384) / 90); bc->next = 0; bc->step = 0;
     FX_jazzband.init(2); SCREEN_jazzband.init(0); run(2);
-    e = &S[2];
+    e = &S[0];
     B.bt = BOOK; B.got = (uint32_t)(sizeof BOOK - 1); B.src = BOOK_USB; B.usb_state = 2; B.ok = 1;
     book_index(); run(2);
     frames = fopen("out/form_frames.txt", "w");

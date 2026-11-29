@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
     op1_fxs[1] = &FX_jazzband; op1_fx_count = 7;
     CHECK(tot < 3300u << 10, "all five packs: %u KB of plugin memory (op1r's cap for all plugins together: 4096 KB)", tot >> 10);
 
-    jb_t *e = &S[2];
+    jb_t *e = &S[0];
     FX_jazzband.init(2); SCREEN_jazzband.init(0);
     op1_beat_t *bc = host_beat(); bc->len = (int32_t)((2646000LL * 16384) / 160); bc->next = 0; bc->step = 0;
     long blocks = 0; while (PKS.state != 2 && blocks < 5000) { run(1, 0, 0); blocks++; }

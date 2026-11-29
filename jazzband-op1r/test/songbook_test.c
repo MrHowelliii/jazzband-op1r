@@ -41,13 +41,13 @@ int main(int argc, char **argv) {
     scan();
     const char *title, *chart; int tl,key,minor,cl;
     song_info(0,&title,&tl,&key,&minor,&chart,&cl);
-    if (!B.ok || B.n != 1 || S[2].nbars != 4 || tl != 8 || strncmp(title,"PRACTICE",8) ||
-        S[2].bars[0].beat[0].root != 2 || S[2].bars[1].beat[0].q != Q_DOM7) return 1;
+    if (!B.ok || B.n != 1 || S[0].nbars != 4 || tl != 8 || strncmp(title,"PRACTICE",8) ||
+        S[0].bars[0].beat[0].root != 2 || S[0].bars[1].beat[0].q != Q_DOM7) return 1;
     puts("ok: companion songbook detected in slot 5; title, harmony, and 4 bars match without plugin reinitialization");
     int generation = B.gen;
     if (!load(argv[2])) return 1;
     scan();
-    if (!B.ok || B.gen <= generation || S[2].bars[0].beat[0].root != 4) {
+    if (!B.ok || B.gen <= generation || S[0].bars[0].beat[0].root != 4) {
         fputs("FAIL: same-size songbook edit was not detected\n", stderr); return 1;
     }
     puts("ok: same-size chart edit at the same slot address detected without restarting the plugin");
@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
     if (B.ok || nsongs() != JB_NSONGS) return 1;
     puts("ok: removing songbook restores built-in songs");
     if (argc == 4) {                                   /* the song browser with a 12-song book */
-        jb_t *e = &S[2];
+        jb_t *e = &S[0];
         op1_beat_t *bc = host_beat(); bc->len = (int32_t)((2646000LL * 16384) / 140); bc->next = 0; bc->step = 0;
         if (!load(argv[3])) return 1;
         scan();

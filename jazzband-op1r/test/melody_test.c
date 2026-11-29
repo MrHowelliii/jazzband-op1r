@@ -39,7 +39,7 @@ int main(void) {
     if (!f || !x) { puts("FAIL: run node tests/melody.test.cjs first (make test-melody does)"); return 1; }
     size_t n = fread(book, 1, sizeof book - 1, f); fclose(f);
     FX_jazzband.init(2); SCREEN_jazzband.init(0); run(2);
-    e = &S[2];
+    e = &S[0];
     B.bt = book; B.got = (uint32_t)n; B.src = BOOK_USB; B.usb_state = 2; B.ok = 1;
     book_index(); run(2);
     frames = fopen("out/melody_frames.txt", "w");

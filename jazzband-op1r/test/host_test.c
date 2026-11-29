@@ -63,7 +63,7 @@ static void white_push(void) { knobs[7] ^= 0x80; }
 static int wpos;
 static void white_turn(int d) { wpos = ((wpos + d) % 127 + 127) % 127; knobs[2] = (int16_t)((wpos * 32768 + 16384) / 127); }
 static void go_screen(int to) {                       /* Shift taps until the screen is there */
-    for (int k = 0; k < SCR_N && S[2].screen != to; k++) { host_shift = 1; run(20, 1); host_shift = 0; run(1, 1); }
+    for (int k = 0; k < SCR_N && S[0].screen != to; k++) { host_shift = 1; run(20, 1); host_shift = 0; run(1, 1); }
 }
 static const char *cname(chord_t c, char *buf) { sprintf(buf, "%s%s", ROOTS[c.root], QUALS[c.q]); return buf; }
 
@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     FX_jazzband.init(2);
     SCREEN_jazzband.init(0);
     frames = fopen("out/frames.txt", "w");
-    jb_t *e = &S[2];
+    jb_t *e = &S[0];
     char b1[16], b2[16];
 
     CHECK(e->nbars == 32, "autumn leaves parses to 32 bars (%d)", e->nbars);
@@ -268,8 +268,12 @@ int main(int argc, char **argv) {
       FX_jazzband.render_stereo(2, l, r, knobs); int same = 1; for (int n = 0; n < 64; n++) if (l[n] != n * 100) same = 0;
       CHECK(same, "input passes through while stopped"); }
     /* mono path (synth / drum FX slot) */
-    { FX_jazzband.init(0); long pk0 = 0;
-      { int16_t buf[64] = {0}; FX_jazzband.render(0, buf, knobs); }
+    { FX_jazzband.init(0); long pk0 = 0;                 /* one band: the master still runs it, so slot 0 passes through */
+      { int16_t buf[64]; for (int n = 0; n < 64; n++) buf[n] = (int16_t)(n * 70); FX_jazzband.render(0, buf, knobs);
+        int same = 1; for (int n = 0; n < 64; n++) if (buf[n] != n * 70) same = 0;
+        CHECK(same && jb_owner == OP1_FX_MASTER, "a synth FX slot passes through while the master FX runs the band"); }
+      for (int b = 0; b < 80; b++) { int16_t buf[64] = {0}; FX_jazzband.render(0, buf, knobs); }   /* the master stops */
+      CHECK(jb_owner == 0, "the synth FX slot takes the band once the master stops running it");
       red_push();
       for (int b = 0; b < 3000; b++) { int16_t buf[64] = {0}; FX_jazzband.render(0, buf, knobs); clock_block();
         for (int n = 0; n < 64; n++) if (abs(buf[n]) > pk0) pk0 = abs(buf[n]); }
@@ -280,7 +284,9 @@ int main(int argc, char **argv) {
       FX_jazzband.render(0, buf, knobs);
       int same = 1; for (int n = 0; n < 64; n++) if (buf[n] != n * 80) same = 0;
       CHECK(same, "mono band mute preserves live input");
-      CHECK(!S[2].s_muted, "mono mute does not affect master mute state"); }
+      op1_fx_page[0][1] = 0;
+      FX_jazzband.init(2);
+      CHECK(jb_owner == OP1_FX_MASTER, "the master FX takes the band back when it starts Jazz Band"); }
 
     fclose(frames);
     printf(fails ? "\n%d FAILED\n" : "\nall ok\n", fails);

@@ -57,16 +57,16 @@ int main(int argc, char **argv) {
     song_info(0, &t, &tl, &key, &minor, &c, &cl);
     CHECK(B.src == BOOK_USB && B.ok && nsongs() == 12, "jazzband plays the USB songbook (12 songs) ahead of slot 5 (src %d, %d songs)", B.src, nsongs());
     CHECK(tl == 22 && !strncmp(t, "ALL THE THINGS YOU ARE", 22), "song 1 title: %.*s", tl, t);
-    CHECK(S[2].nbars == 4 && S[2].bars[0].beat[0].root == 0 && S[2].bars[0].beat[0].q == Q_MIN7, "song 1 chart loaded (%d bars, C-7 first)", S[2].nbars);
+    CHECK(S[0].nbars == 4 && S[0].bars[0].beat[0].root == 0 && S[0].bars[0].beat[0].q == Q_MIN7, "song 1 chart loaded (%d bars, C-7 first)", S[0].nbars);
     song_info(11, &t, &tl, &key, &minor, &c, &cl);
     CHECK(tl > 20 && !strncmp(t, "THERE WILL NEVER BE ANOTHER YOU", tl), "song 12: %.*s, key %d", tl, t, key);
 
-    load_song(&S[2], 2);                                      /* song 3 is a T34 chart from the companion */
+    load_song(&S[0], 2);                                      /* song 3 is a T34 chart from the companion */
     song_info(2, &t, &tl, &key, &minor, &c, &cl);
-    CHECK(S[2].nb == 3 && S[2].tpbar == 36 && S[2].bars[2].beat[0].root == 7 && S[2].bars[2].beat[0].q == Q_MIN7 &&
-          S[2].bars[2].beat[2].root == 0 && S[2].bars[2].beat[2].q == Q_DOM7, "song 3 (%.*s) arrives as 3/4: G-7 for 2 beats, C7 for 1", tl, t);
-    load_song(&S[2], 0);
-    CHECK(S[2].nb == 4, "song 1 stays 4/4");
+    CHECK(S[0].nb == 3 && S[0].tpbar == 36 && S[0].bars[2].beat[0].root == 7 && S[0].bars[2].beat[0].q == Q_MIN7 &&
+          S[0].bars[2].beat[2].root == 0 && S[0].bars[2].beat[2].q == Q_DOM7, "song 3 (%.*s) arrives as 3/4: G-7 for 2 beats, C7 for 1", tl, t);
+    load_song(&S[0], 0);
+    CHECK(S[0].nb == 4, "song 1 stays 4/4");
     CHECK(SETS.n == 1 && SETS.count[0] == 2 && SETS.song[0][0] == 3 && SETS.song[0][1] == 0 && SETS.nlen[0] == 10 && !strncmp(B.bt + SETS.name[0], "FRIDAY GIG", 10),
           "the companion's set list arrives: FRIDAY GIG = songs 4, 1 (empty set dropped; %d sets)", SETS.n);
     jb_host_op1_tempo = 0;
