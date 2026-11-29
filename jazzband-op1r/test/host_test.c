@@ -55,17 +55,15 @@ static void frame(const char *label) {
         fprintf(frames, "%d %d %d %d %d %08x\n", l->x0, l->y0, l->x1, l->y1, l->w, l->rgba);
     }
 }
-/* 1.4 controls: red push = bit 15 of word 7, white push = bit 7, blue press = latch flag 0, green press = latch flag 1;
- * white and red turn in relative steps, blue is a plain knob in 12 positions */
+/* 1.6 controls: red push = bit 15 of word 7, white push = bit 7, blue press = latch flag 0, green press = latch flag 1;
+ * white and red turn in relative steps, blue is a plain knob (BLUE_NAV_N positions); a Shift tap = the next screen */
 static void red_push(void) { knobs[7] = (int16_t)(knobs[7] ^ (int16_t)0x8000); }
 static void blue_push(void) { op1_fx_page[2][0] ^= 1; }
 static void white_push(void) { knobs[7] ^= 0x80; }
 static int wpos;
 static void white_turn(int d) { wpos = ((wpos + d) % 127 + 127) % 127; knobs[2] = (int16_t)((wpos * 32768 + 16384) / 127); }
-static void blue_at(int i) { knobs[0] = (int16_t)(i * 32767 / 11); }
-static void go_screen(int to) {                       /* the switcher: blue press, white to the screen, white press */
-    blue_push(); run(1, 1);
-    int d = to - S[2].sw_row; white_turn(d); run(1, 1); white_push(); run(1, 1);
+static void go_screen(int to) {                       /* Shift taps until the screen is there */
+    for (int k = 0; k < SCR_N && S[2].screen != to; k++) { host_shift = 1; run(20, 1); host_shift = 0; run(1, 1); }
 }
 static const char *cname(chord_t c, char *buf) { sprintf(buf, "%s%s", ROOTS[c.root], QUALS[c.q]); return buf; }
 
@@ -133,8 +131,8 @@ int main(int argc, char **argv) {
     CHECK(host_missing_glyphs == 0, "screen uses only font glyphs (%d missing)", host_missing_glyphs);
 
     /* key while playing: queued for the next bar line, chart / bass / piano / guitar together */
-    blue_at(7); run(1, 1);                                    /* 2 positions up from where the key was set */
-    CHECK(e->key_pend && e->key_tgt == 2 && e->transpose == 0, "blue while playing queues +2 for the next bar (now %d)", e->transpose);
+    white_turn(2); run(1, 1);                                 /* PLAY: white, 2 semitones up */
+    CHECK(e->key_pend && e->key_tgt == 2 && e->transpose == 0, "white while playing queues +2 for the next bar (now %d)", e->transpose);
     frame("key queued");
     { long w0 = 0; int b0 = e->bar; while (e->bar == b0 && w0 < 3000) { run(1, 1); w0++; } while (e->tick == 0 && w0 < 3000) { run(1, 1); w0++; } }
     CHECK(!e->key_pend && e->transpose == 2 && cur_chord(e, 0).root == pcof(e->vb.beat[0].root + 2), "at the bar line: the band plays +2");
@@ -201,7 +199,7 @@ int main(int argc, char **argv) {
     }
 
     /* ballad feel: SETUP ARRANGEMENT FEEL (red turns the value) */
-    go_screen(SCR_SETUP); white_turn(1); run(1, 1); white_push(); run(1, 1);   /* ARRANGEMENT */
+    go_screen(SCR_SETTINGS); white_turn(1); run(1, 1); white_push(); run(1, 1);   /* ARRANGEMENT */
     CHECK(e->scat == SC_ARRANGE && e->srow == 0, "SETUP: ARRANGEMENT opens on BACK");
     white_turn(1); run(1, 1);
     { int t3 = (knobs[3] * 127) >> 15; knobs[3] = (int16_t)(((t3 + 1) * 32768 + 16384) / 127); run(1, 1); }
@@ -228,8 +226,8 @@ int main(int argc, char **argv) {
     op1_fx_page[2][1] = 0;
     energy = 0; pk = run(400, 0);
     CHECK(pk > 1000 && !e->s_muted, "unmute restores audible band");
-    host_shift = 1; host_layer = 0; frame("mix controls");
-    host_shift = 0;
+    host_shift = 1; host_layer = 0; run(200, 0); frame("mix controls");   /* held past a tap: the mixer overlay */
+    host_shift = 0; run(1, 0);
     /* the 1.3 Shift layer 2 (player + sound in one word) is read once at start: a saved lineup keeps playing */
     e->band_init = 0;
     host_sw[2][4] = 7 * 32768 / (2 * PLAYER_STEPS[0]); host_sw[2][5] = 9 * 32768 / (2 * PLAYER_STEPS[1]); host_sw[2][6] = 17 * 32768 / (2 * PLAYER_STEPS[2]); host_sw[2][7] = 23 * 32768 / (2 * PLAYER_STEPS[3]);

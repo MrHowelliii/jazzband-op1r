@@ -6,7 +6,8 @@ and you can mute either side (or one instrument) to practise.
 
 | File | What it is |
 |---|---|
-| `jb_web.c` | The wrapper: `#include`s `plugins/jazzband/jazzband.c` and exports `jbw_*` functions (load bars of per-beat chords, play/stop/finish, tempo, feel, key, players, levels, choruses, intro, ending, bar-range loops), and a lead voice |
+| `jb_web.c` | The wrapper: `#include`s `plugins/jazzband/jazzband.c` (with the shared lead, `JB_LEAD`) and exports `jbw_*` functions (load bars of per-beat chords, play/stop/finish, seek, tempo, feel, key, players, levels, choruses, intro, ending, bar-range loops, the melody), plus the web-only lead sounds and MIDI out |
+| `../plugins/jazzband/jb_lead.c` | The melody player, shared with the OP-1 plugin: note scheduling on the band's ticks, the head-chorus mask, the horn and vibes synths (integer: the OP-1 has no FPU) and the piano / guitar / bass pack voices |
 | `op1_plugin.h` | `mock/op1_plugin.h` without libc (wasm32, freestanding) |
 | `build.sh` | `clang --target=wasm32 -nostdlib ... -> jazzband.wasm` (no Emscripten; about 115 KB, no imports) |
 | `pack2web.c` | A sound pack `.op1p` -> `.jbp`: the image op1r's own loader puts in memory (header, zone table, audio). wasm32 and the Blackfin share the layout, so the engine reads it in place |
@@ -19,10 +20,14 @@ repeats and D.S. can pass 128 bars). `make test`, `test-styles`, `test-form` and
 
 ## The lead
 
-The page sends the melody as notes `(bar, t, d, pitch, velocity)` with `t`, `d` in 48ths of a quarter note, already
+The lead lives in `plugins/jazzband/jb_lead.c`, so the web, the iOS app and the OP-1 play the same melody the same
+way; `make test-lead` checks it in the OP-1 build (pitch, timing on the bar lines, key, chorus mask, stop). It mixes
+into the band bus, under the band volume. The page sends the melody as notes `(bar, t, d, pitch, velocity)` with `t`, `d` in 48ths of a quarter note, already
 swung for the feel. On each band tick (12 a beat) the hook starts the notes that fall inside it, delayed by the
 fraction of a tick, so the lead stays sample-locked to the band, also when the tempo changes. Sounds: a horn-like
-synth (band-limited saw, resonant low-pass, delayed vibrato, legato), the piano or guitar pack, or FM vibes. A bitmask
+synth (band-limited saw, resonant low-pass, delayed vibrato, legato), the piano, guitar or bass pack, or FM vibes
+(all integer, in `jb_lead.c`); web only, in `jb_web.c`: the recorded sax and melody guitar packs, and the muted trumpet
+when the build has `web/trumpet-data.h` (the play-along writes it from its `muted-trumpet.wav`). A bitmask
 says which choruses have the melody (head in and out; the choruses between are for solos). The pickup plays over the
 end of the count-in bar.
 

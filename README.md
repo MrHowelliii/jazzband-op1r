@@ -22,14 +22,15 @@ player plays the sound packs (a stand-in synth only if a pack is missing, shown 
 (a nylon-string guitar that only João Gilberto plays, 0.15 MB), then open **Make room on your OP-1**: the update needs
 about 0.35 MB more plugin memory.
 
-## Plugin 1.4: three screens
+## Plugin navigation (next): five screens, a Shift tap between them
 
-On the OP-1, press **blue** for the screen switcher: **PLAY** (chords; blue = key, white = bar cursor and bar
-actions, red = tempo), **SONGS** (set lists and songs: browse with white, push white to load or queue a song) and
-**SETUP** (practice, arrangement, band and song settings: white picks a row, red changes it). Green is volume and
-mute everywhere; a red press is play / finish / stop everywhere. Shift + the knobs is the band mixer.
+On the OP-1, **tap Shift** for the next screen: **PLAY** (chords; blue = move through the song, push for chord names /
+numbers / melody; white = key, push for the bar menu; red = tempo), **MIX** (mutes), **BAND** (players), **SONGS** (set
+lists and songs: browse with white, push white to load or queue a song) and **SETTINGS** (practice, arrangement, song:
+white picks a row, red changes it). Green is volume and mute everywhere; a red press is play / finish / stop
+everywhere. Hold Shift and turn the knobs for the band mixer.
 
-Players are chosen in SETUP BAND. Settings made on the OP-1 last until it restarts. The companion's practice
+Players are chosen on the BAND screen. Settings made on the OP-1 last until it restarts. The companion's practice
 preview continues to use its original band. Full details: `jazzband-op1r/README.md`.
 
 ## Add and transfer songs
@@ -51,7 +52,7 @@ preview continues to use its original band. Full details: `jazzband-op1r/README.
    Chrome asks once for MIDI access (allow SysEx). The set is packed into a small data-only plugin,
    `plugins/jbsongs.op1p` (about 67 KB), and sent with the same 64-byte transfer as plugin updates.
 4. Press **T1** on the OP-1 when the companion asks (T2 cancels). The OP-1 installs the songbook and restarts;
-   open SONGS in Jazz Band (blue, then white) and the list header reads **USB SONGBOOK**. Each send replaces the last one.
+   open SONGS in Jazz Band (tap Shift to reach it) and the list header reads **USB SONGBOOK**. Each send replaces the last one.
 
 Disk mode still works (**No USB? Use disk mode instead**): save `jb songbook.aif` to the OP-1's `synth` folder and
 load it into synth slot 5. Jazz Band's order is: USB songbook, then slot 5, then the 2 built-in songs. While a USB
