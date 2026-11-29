@@ -141,6 +141,7 @@ typedef struct {
     int sh_blocks, sh_moved; int16_t sh_w[4]; /* Shift: blocks held (-1 up), a knob turned while held, the words then */
     int s_mixshow;                             /* the screen: Shift held long enough (or turning): the mixer overlay */
     int mrow, brow, imute;                     /* MIX: its row; BAND: its row; parts muted on MIX (bit i; 4: melody) */
+    int mtrim[4];                              /* MIX: red's trim on each band part's Shift level, in shown % points */
     int lmode, lsound, loct, lpct;             /* the melody: 0 head in and out / 1 every chorus; HORN VIBES PIANO GUITAR;
                                                 * octave -1..1; level in % (MIX) */
 } jb_t;
@@ -2258,7 +2259,15 @@ static int step_of(int32_t w, int n) { int s = (int)((w * n) >> 15); return s < 
 static void read_shift(jb_t *e, int pos) {
     const int16_t *w = op1_fx_shift_words(pos);
     int all0 = 1; for (int i = 0; i < 8; i++) if (w[i]) all0 = 0;
-    for (int i = 0; i < 4; i++) { int32_t x = all0 ? LVL_DEFAULT[i] : w[i]; if (x < 0 || ((e->imute >> i) & 1)) x = 0; e->lvl[i] = (x * 40960) >> 15; }
+    for (int i = 0; i < 4; i++) {                       /* the Shift level, times MIX's red trim (100 = as Shift sets it) */
+        int32_t x = all0 ? LVL_DEFAULT[i] : w[i]; if (x < 0 || ((e->imute >> i) & 1)) x = 0;
+        if (e->mtrim[i] && x > 0) {                      /* the shown level (x * 125 >> 15) moved by mtrim points */
+            int32_t bp = (x * 125 + 16384) >> 15, sh = bp + e->mtrim[i];
+            x = sh <= 0 ? 0 : bp > 0 ? (x * sh) / bp : x;
+            if (x > 32767) x = 32767;
+        }
+        e->lvl[i] = (x * 40960) >> 15;
+    }
     if (e->band_init) return;
     e->band_init = 1;
     for (int i = 0; i < 4; i++) {
@@ -2290,6 +2299,7 @@ static void jb_init(int pos) {
     e->screen = SCR_PLAY; e->cview = CV_NAMES; e->bm = 0; e->bm_row = 0; e->scat = -1;
     e->sh_blocks = -1; e->sh_moved = 0; e->s_mixshow = 0; e->mrow = 0; e->brow = 0; e->imute = 0;
     e->lmode = 0; e->lsound = 0; e->loct = 0; e->lpct = 100;
+    for (int i = 0; i < 4; i++) e->mtrim[i] = 0;
     e->red_prev = -1; e->rprev = -1; e->bidx_prev = -1; e->key_pend = 0; e->key_tgt = 0; e->kmsg = 0;
     e->loaded = 0; e->band_init = 0; e->ballad = 0; e->bossa = 0; e->ppat = 0;
     load_song(e, 0);
@@ -2547,11 +2557,19 @@ static void band_block(int pos, const int16_t *p, int32_t *L, int32_t *R) {
         int n = songs_rows(e);
         if (wd) e->row = ((e->row + wd) % n + n) % n;
         if (wpress) songs_press(e, playing);
-    } else if (e->screen == SCR_MIX) {                   /* white picks a part, its press mutes / unmutes it; MELODY: red
-                                                          * turns its level (the band's levels are Shift + turn) */
+    } else if (e->screen == SCR_MIX) {                   /* white picks a part, its press mutes / unmutes it; red turns
+                                                          * its level, 5 % a click (the band parts: a trim on the level
+                                                          * Shift + turn sets, until restart; the melody: its level) */
         if (wd) e->mrow = wrapn(e->mrow + wd, MIX_ROWS);
         if (wpress) e->imute ^= 1 << e->mrow;
         if (rd && e->mrow == 4) e->lpct = clampi(e->lpct + rd * 5, 0, 125);
+        else if (rd) {                                   /* the shown level moves 5 points a click, 0 .. 125 % */
+            const int16_t *w = op1_fx_shift_words(pos);
+            int all0 = 1; for (int i = 0; i < 8; i++) if (w[i]) all0 = 0;
+            int32_t base = all0 ? LVL_DEFAULT[e->mrow] : w[e->mrow];
+            int bp = base > 0 ? (int)((base * 125 + 16384) >> 15) : 0;   /* the Shift level in shown % (lvl * 100 >> 15) */
+            if (bp > 0) e->mtrim[e->mrow] = clampi(bp + e->mtrim[e->mrow] + rd * 5, 0, 125) - bp;
+        }
 #ifdef JB_MEL
         if (wpress || rd) lead_apply(e);
 #endif
@@ -2775,7 +2793,7 @@ static void draw_mix(void *r, const jb_t *e, int screen) {
     static const char *const LN[5] = {"DRUMS", "BASS", "PIANO", "GUITAR", "MELODY"};
     char buf[24], *p;
     jb_text(r, OP1_Q10(12), OP1_Q10(8), 1229, screen ? "MIX" : "BAND MIX", 1229, C_WHITE);
-    jb_text(r, OP1_Q10(12), OP1_Q10(22), OP1_Q10(1), screen ? "SHIFT + TURN: LEVELS   PUSH WHITE: MUTE" : "SHIFT + TURN: LEVELS   RELEASE: BACK",
+    jb_text(r, OP1_Q10(12), OP1_Q10(22), OP1_Q10(1), screen ? "TURN RED: LEVEL   PUSH WHITE: MUTE" : "SHIFT + TURN: LEVELS   RELEASE: BACK",
             OP1_Q10(1), C_GREY);
     if (screen) rtext(r, OP1_Q10(308), OP1_Q10(9), 1024, "ALL SONGS - SESSION", C_GREY);
     int rows = screen ? MIX_ROWS : 4;                    /* the melody row: on the MIX screen (red sets its level) */
@@ -2792,7 +2810,7 @@ static void draw_mix(void *r, const jb_t *e, int screen) {
     }
     if (!screen) return;
     char vb[16]; vol_text(vb, e);
-    const char *top[4] = {"", vb, "PART", e->mrow == 4 ? "LEVEL" : ""}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
+    const char *top[4] = {"", vb, "PART", "LEVEL"}, *bot[4] = {"", e->s_muted ? "PUSH:HEAR" : "PUSH:MUTE",
                          (e->imute >> e->mrow) & 1 ? "PUSH:UNMUTE" : "PUSH:MUTE PART", RED_DO[red_next(e)]};
     legend(r, top, bot);
 }

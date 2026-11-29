@@ -21,12 +21,15 @@ On the OP-1:
   CHORUSES is set (head in and out); the choruses between are for solos. 8ths swing (straight in the bossa); triplets
   stay as written; the pickup plays over the count-in.
 - **SETTINGS › MELODY**: PLAYS (head in and out / every chorus), SOUND (horn, vibes, piano, guitar), OCTAVE.
-- **MIX**: a fifth row, MELODY: white press mutes it, red sets its level.
+- **MIX**: a fifth row, MELODY. On every row, white press mutes the part and **red turns its level** (5 % a click; for
+  drums, bass, piano and guitar it moves the level Shift + turn sets, until restart).
 
 Songbook format: field 7 of a song line is the melody (base64url text, about 2 characters a note; see `MEL` in
-`jazzband.c`), so older plugins ignore it. The USB songbook (`jbsongs`) grows to 96 KB to hold 127 songs with
-melodies; disk mode (synth slot 5) stays at 64 KB. Plugin memory: jazzband 255 KB, jbsongs 99 KB (about 58 KB more
-than 1.5 with the 64 KB songbook). The horn's CPU use on the OP-1 is not measured yet.
+`jazzband.c`), so older plugins ignore it. The USB songbook (`jbsongs`) comes in five sizes (8, 16, 32, 64 and 96 KB of
+songs, compiled once each); the companion and the play-along send the smallest that holds the songs, and before
+sending they list what is installed and stop with a message when it would not fit in op1r's 4 MB (op1r would skip a
+plugin at startup, and the OP-1 would keep its old songs). Disk mode (synth slot 5) stays at 64 KB. Plugin memory:
+jazzband 256 KB. The horn's CPU use on the OP-1 is not measured yet.
 
 ## Next (unreleased): five screens, a Shift tap between them, blue through the song
 

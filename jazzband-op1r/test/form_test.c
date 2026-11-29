@@ -304,6 +304,9 @@ int main(void) {
       frame("MIX bass muted");
       push();
       CHECK(e->imute == 0 && e->lvl[I_BASS] > 0, "press again: the bass is back at its level");
+      { int32_t l0 = e->lvl[I_BASS], p0 = (l0 * 100 + 16384) >> 15; rturn(-4); run(1); int p1 = (e->lvl[I_BASS] * 100 + 16384) >> 15;
+        CHECK(p1 == p0 - 20 && e->lvl[I_DRUMS] > 0, "red 4 clicks down on BASS: its level %d %% -> %d %%", (int)p0, p1);
+        rturn(4); run(1); CHECK(e->lvl[I_BASS] == l0, "and back up: as Shift set it"); }
       shift_hold(70);
       CHECK(e->screen == SCR_BAND, "tap: BAND");
       frame("BAND (tapped to)");

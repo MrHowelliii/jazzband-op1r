@@ -2128,6 +2128,8 @@ $('pluginInstall').onclick = async () => {
     updateStatus('Looking for the OP-1…');
     const { input, output } = await openOp1Ports();
     client = updater = new JazzCompanion.Updater(input, output, updateStatus); updateButtons();
+    updateStatus('Checking the room on the OP-1…');
+    await JazzCompanion.ensureRoom(client, pluginFiles.map(p => p.bytes));
     await client.installMany(pluginFiles.map(p => p.bytes), { any: true });
     pluginFiles = []; renderPlugins(); setChip('ok', 'OP-1');
   } catch (e) { updateStatus(e.message); setChip(HAS_MIDI ? '' : 'off', HAS_MIDI ? 'OP-1' : 'No USB here'); }
@@ -2164,6 +2166,8 @@ $('sbSend').onclick = async () => {
     $('sbMsg').textContent = 'Looking for the OP-1…'; setChip('busy', 'Sending…');
     const { input, output } = await openOp1Ports();
     sendClient = new JazzCompanion.Updater(input, output, m => { $('sbMsg').textContent = m; });
+    $('sbMsg').textContent = 'Checking the room on the OP-1…';
+    await JazzCompanion.ensureRoom(sendClient, [file]);
     await sendClient.install(file);
     setChip('ok', 'OP-1');
     savedSongbookRevision = revision; savedVia = `Sent to the OP-1 · ${b.count} ${b.count === 1 ? 'song' : 'songs'}${b.sets ? ` · ${b.sets} set ${b.sets === 1 ? 'list' : 'lists'}` : ''}`;
